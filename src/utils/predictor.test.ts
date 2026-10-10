@@ -15,6 +15,7 @@ import {
   predictRentGrowthRate,
   generatePrediction,
   getLatestEconomicData,
+  calculateConfidenceInterval,
   BASELINE_SCENARIO,
 } from './predictor'
 import {
@@ -184,5 +185,65 @@ describe('FEAT-004 #5 — getAssumedYoY 回傳具名假設常數（2.5 / 1.5，�
     // 並與匯出的具名常數一致
     expect(getAssumedYoY().priceYoY).toBe(ASSUMED_PRICE_YOY)
     expect(getAssumedYoY().rentYoY).toBe(ASSUMED_RENT_YOY)
+  })
+})
+
+// ===========================================
+// CI 寬度耦合（design §4.1/§4.2/§4.3 / §8.1 #6）
+// ===========================================
+//
+// calculateConfidenceInterval(centralValue, yearFromNow, widthMultiplier = 1)
+// 第三參數為「寬度乘數」，僅縮放 margin（區間寬度），絕不移動中心估計。
+// 預設 2-arg 呼叫（multiplier=1）必須完全重現既有 margin（無聲變動保護線）。
+
+describe('CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度）', () => {
+  it('預設 2-arg 呼叫重現既有 margin（central 1159.274, year 5）', () => {
+    // margin = central · (0.02·√5) · 1.96
+    const central = 1159.274
+    const year = 5
+    const expectedMargin = central * (0.02 * Math.sqrt(year)) * 1.96
+    const ci = calculateConfidenceInterval(central, year)
+    expect(ci.upper - central).toBeCloseTo(expectedMargin, 6)
+    expect(central - ci.lower).toBeCloseTo(expectedMargin, 6)
+  })
+
+  it('中心不變性：multiplier ∈ {0.5,1,2} → 中點 === centralValue（未觸底）', () => {
+    const central = 1159.274
+    const year = 5
+    for (const mult of [0.5, 1.0, 2.0]) {
+      const ci = calculateConfidenceInterval(central, year, mult)
+      expect((ci.lower + ci.upper) / 2).toBeCloseTo(central, 6)
+    }
+  })
+
+  it('半寬隨 multiplier 線性縮放（相對 mult=1）', () => {
+    const central = 1159.274
+    const year = 5
+    const base = calculateConfidenceInterval(central, year, 1)
+    const baseHalf = base.upper - central
+    for (const mult of [0.5, 2.0]) {
+      const ci = calculateConfidenceInterval(central, year, mult)
+      const half = ci.upper - central
+      expect(half).toBeCloseTo(baseHalf * mult, 6)
+    }
+  })
+
+  it('worked margin（§4.3）：central 1159.274, year 5, mult=0.7495 → margin ≈ 76.164', () => {
+    const ci = calculateConfidenceInterval(1159.274, 5, 0.7495)
+    expect(ci.upper - 1159.274).toBeCloseTo(76.164, 2)
+  })
+
+  it('mult=2.0（clamped）→ margin ≈ 203.230', () => {
+    const ci = calculateConfidenceInterval(1159.274, 5, 2.0)
+    expect(ci.upper - 1159.274).toBeCloseTo(203.230, 2)
+  })
+
+  it('lower 仍以 0 為下限（max(0, …)），中心估計不受影響', () => {
+    // 長 year + 大 mult 使 margin > central → lower floored at 0。
+    // factor = 0.02·√200·1.96·2 ≈ 1.108 > 1 → margin > central。
+    const ci = calculateConfidenceInterval(10, 200, 2.0)
+    expect(ci.lower).toBe(0)
+    // 中心估計本身（central）不被 floor 改動：upper = central + margin 仍 > central
+    expect(ci.upper).toBeGreaterThan(10)
   })
 })

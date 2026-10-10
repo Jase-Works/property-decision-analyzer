@@ -182,13 +182,17 @@ export function predictRentGrowthRate(
  */
 export function calculateConfidenceInterval(
   centralValue: number,
-  yearFromNow: number
+  yearFromNow: number,
+  widthMultiplier = 1
 ): { lower: number; upper: number } {
   const { annualUncertainty, zScore95 } = CONFIDENCE_PARAMS;
   
-  // 區間寬度隨時間以 √t 擴大（示意性，非由歷史波動度估計）
+  // 區間寬度隨時間以 √t 擴大（示意性，非由歷史波動度估計）。
+  // widthMultiplier（design §4）：由成交件數導出的「寬度」乘數——比較件數越多
+  // 區間越窄、越少越寬——僅縮放 margin，不改變中心估計（centralValue）。
+  // 預設 1（未提供時）→ 完全重現既有行為（無聲變動保護）。
   const cumulativeStdDev = annualUncertainty * Math.sqrt(yearFromNow);
-  const margin = centralValue * cumulativeStdDev * zScore95;
+  const margin = centralValue * cumulativeStdDev * zScore95 * widthMultiplier;
   
   return {
     lower: Math.max(0, centralValue - margin),

@@ -1,0 +1,74 @@
+RED run: 2026-10-10T17:15:08Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+ ❯ src/utils/predictor.test.ts (18 tests | 4 failed) 6ms
+   ❯ CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） (6)
+     × 半寬隨 multiplier 線性縮放（相對 mult=1） 1ms
+     × worked margin（§4.3）：central 1159.274, year 5, mult=0.7495 → margin ≈ 76.164 0ms
+     × mult=2.0（clamped）→ margin ≈ 203.230 0ms
+     × lower 仍以 0 為下限（max(0, …)），中心估計不受影響 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/predictor.test.ts > CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） > 半寬隨 multiplier 線性縮放（相對 mult=1）
+AssertionError: expected 101.61484636708519 to be close to 50.807423183542596, received difference is 50.807423183542596, but expected 5e-7
+ ❯ src/utils/predictor.test.ts:227:20
+    225|       const ci = calculateConfidenceInterval(central, year, mult)
+    226|       const half = ci.upper - central
+    227|       expect(half).toBeCloseTo(baseHalf * mult, 6)
+       |                    ^
+    228|     }
+    229|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/utils/predictor.test.ts > CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） > worked margin（§4.3）：central 1159.274, year 5, mult=0.7495 → margin ≈ 76.164
+AssertionError: expected 101.61484636708519 to be close to 76.164, received difference is 25.45084636708519, but expected 0.005
+ ❯ src/utils/predictor.test.ts:233:33
+    231|   it('worked margin（§4.3）：central 1159.274, year 5, mult=0.7495 → marg…
+    232|     const ci = calculateConfidenceInterval(1159.274, 5, 0.7495)
+    233|     expect(ci.upper - 1159.274).toBeCloseTo(76.164, 2)
+       |                                 ^
+    234|   })
+    235|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/utils/predictor.test.ts > CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） > mult=2.0（clamped）→ margin ≈ 203.230
+AssertionError: expected 101.61484636708519 to be close to 203.23, received difference is 101.6151536329148, but expected 0.005
+ ❯ src/utils/predictor.test.ts:238:33
+    236|   it('mult=2.0（clamped）→ margin ≈ 203.230', () => {
+    237|     const ci = calculateConfidenceInterval(1159.274, 5, 2.0)
+    238|     expect(ci.upper - 1159.274).toBeCloseTo(203.230, 2)
+       |                                 ^
+    239|   })
+    240|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  src/utils/predictor.test.ts > CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） > lower 仍以 0 為下限（max(0, …)），中心估計不受影響
+AssertionError: expected 8.04 to be +0 // Object.is equality
+
+- Expected
++ Received
+
+- 0
++ 8.04
+
+ ❯ src/utils/predictor.test.ts:244:22
+    242|     // 小 central、大 mult 使 margin > central → lower floored at 0
+    243|     const ci = calculateConfidenceInterval(10, 25, 2.0)
+    244|     expect(ci.lower).toBe(0)
+       |                      ^
+    245|     // 中心估計本身（central）不被 floor 改動：upper = central + margin 仍 > central
+    246|     expect(ci.upper).toBeGreaterThan(10)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 14 passed (18)
+   Start at  01:15:09
+   Duration  100ms (transform 67%, import 15%, tests 14%, worker 4%)
+

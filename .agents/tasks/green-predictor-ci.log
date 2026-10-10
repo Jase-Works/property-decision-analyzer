@@ -1,0 +1,45 @@
+GREEN run: 2026-10-10T17:15:29Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+ ❯ src/utils/predictor.test.ts (18 tests | 1 failed) 5ms
+   ❯ CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） (6)
+     × lower 仍以 0 為下限（max(0, …)），中心估計不受影響 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/predictor.test.ts > CI-width #6 — calculateConfidenceInterval widthMultiplier（僅影響寬度） > lower 仍以 0 為下限（max(0, …)），中心估計不受影響
+AssertionError: expected 6.08 to be +0 // Object.is equality
+
+- Expected
++ Received
+
+- 0
++ 6.08
+
+ ❯ src/utils/predictor.test.ts:244:22
+    242|     // 小 central、大 mult 使 margin > central → lower floored at 0
+    243|     const ci = calculateConfidenceInterval(10, 25, 2.0)
+    244|     expect(ci.lower).toBe(0)
+       |                      ^
+    245|     // 中心估計本身（central）不被 floor 改動：upper = central + margin 仍 > central
+    246|     expect(ci.upper).toBeGreaterThan(10)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 17 passed (18)
+   Start at  01:15:29
+   Duration  90ms (transform 67%, import 15%, tests 13%, worker 5%)
+
+GREEN run (fixed): 2026-10-10T17:15:54Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+
+ Test Files  1 passed (1)
+      Tests  18 passed (18)
+   Start at  01:15:54
+   Duration  84ms (transform 71%, import 16%, tests 8%, worker 4%)
+
