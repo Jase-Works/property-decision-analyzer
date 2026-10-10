@@ -14,6 +14,10 @@ import {
   calculateMonthlyPayment,
   calculateRemainingPrincipal,
   calculateHoldAndRent,
+  calculateSellNow,
+  calculateBreakEvenYears,
+  generateYearlyProjections,
+  sellNowTrajectory,
 } from './calculator'
 import type {
   PropertyData,
@@ -157,5 +161,203 @@ describe('calculateHoldAndRent — canonical 情境', () => {
 
   it('5 年已還本金 ≈ 100.95', () => {
     expect(result.principalRepaid).toBeCloseTo(100.95, 1)
+  })
+})
+
+// ===========================================
+// FEAT-002 SCOPE #1 — totalInterestPaid 曝光 + 現金流 reconcile 到 headline
+// ===========================================
+
+describe('FEAT-002 #1 — totalInterestPaid 與 reconciliation', () => {
+  const r = calculateHoldAndRent(
+    canonicalProperty,
+    canonicalFinancial,
+    canonicalScenario,
+    canonicalMarketData,
+  )
+
+  it('calculateHoldAndRent 回傳 totalInterestPaid ≈ 78.88', () => {
+    expect(r.totalInterestPaid).toBeCloseTo(78.88, 1)
+  })
+
+  it('totalMortgagePayments − principalRepaid === totalInterestPaid（恆等）', () => {
+    expect(r.totalMortgagePayments - r.principalRepaid).toBeCloseTo(
+      r.totalInterestPaid,
+      10,
+    )
+  })
+
+  it('reconciliation 恆等式加總回 headline totalReturn ≈ 255.93', () => {
+    const initialInvestment =
+      canonicalProperty.purchasePrice - canonicalFinancial.loanAmount
+    // ResultsPanel 分解項（interest-only 基準）加總必須等於 headline
+    const reconstructed =
+      r.totalRentalIncome -
+      r.totalHoldingCosts -
+      r.totalInterestPaid +
+      (r.futureSellingPrice -
+        r.futureTransactionCosts -
+        r.remainingLoan -
+        r.futureCapitalGainsTax) -
+      initialInvestment
+    expect(reconstructed).toBeCloseTo(r.totalReturn, 6)
+    expect(reconstructed).toBeCloseTo(255.93, 1)
+  })
+
+  it('regression guard：舊「全房貸」基準與 interest-only 相差恰為 principalRepaid', () => {
+    const initialInvestment =
+      canonicalProperty.purchasePrice - canonicalFinancial.loanAmount
+    // 舊公式：扣整筆房貸支出（含本金）而非只扣利息
+    const oldFullMortgageTotalReturn =
+      r.totalRentalIncome -
+      r.totalHoldingCosts -
+      r.totalMortgagePayments +
+      (r.futureSellingPrice -
+        r.futureTransactionCosts -
+        r.remainingLoan -
+        r.futureCapitalGainsTax) -
+      initialInvestment
+    expect(oldFullMortgageTotalReturn).toBeCloseTo(154.99, 1)
+    // interest-only − old-full-mortgage === principalRepaid（本金只算一次）
+    expect(r.totalReturn - oldFullMortgageTotalReturn).toBeCloseTo(
+      r.principalRepaid,
+      6,
+    )
+    expect(r.totalReturn - oldFullMortgageTotalReturn).toBeCloseTo(100.95, 1)
+  })
+})
+
+// ===========================================
+// FEAT-002 SCOPE #2 — sellNowTrajectory 單一定義：card = chart = break-even
+// ===========================================
+
+describe('FEAT-002 #2 — sellNowTrajectory 一致性', () => {
+  it('year 0 → pureProfit（與 alt 無關）', () => {
+    const sellNow = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: 0 },
+      canonicalMarketData,
+    )
+    expect(sellNowTrajectory(sellNow, 0, 3)).toBeCloseTo(sellNow.pureProfit, 10)
+    expect(sellNowTrajectory(sellNow, 0, 99)).toBeCloseTo(sellNow.pureProfit, 10)
+  })
+
+  it('三方相等：calculateSellNow.totalReturn === sellNowTrajectory === projection sellNowCumulative（year N）', () => {
+    const year = 5
+    const alt = canonicalScenario.alternativeInvestmentReturn
+    const scenarioAtN = { ...canonicalScenario, holdingPeriodYears: year }
+
+    // 卡片：headline totalReturn（持有期 = year）
+    const card = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      scenarioAtN,
+      canonicalMarketData,
+    )
+
+    // helper：以 year 0 的 base 投入 year 年
+    const base0 = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: 0 },
+      canonicalMarketData,
+    )
+    const helperLine = sellNowTrajectory(base0, year, alt)
+
+    // 圖表：projection 在第 year 年的 sellNowCumulative
+    const projections = generateYearlyProjections(
+      canonicalProperty,
+      canonicalFinancial,
+      scenarioAtN,
+      canonicalMarketData,
+    )
+    const projAtN = projections.find((p) => p.year === year)!.sellNowCumulative
+
+    expect(card.totalReturn).toBeCloseTo(helperLine, 6)
+    expect(projAtN).toBeCloseTo(helperLine, 6)
+    expect(card.totalReturn).toBeCloseTo(projAtN, 6)
+  })
+
+  it('move-together：提高 alternativeInvestmentReturn（2%→6%）同向推升 card 與 projection', () => {
+    const year = 5
+    const low = 2
+    const high = 6
+
+    const cardLow = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: year, alternativeInvestmentReturn: low },
+      canonicalMarketData,
+    ).totalReturn
+    const cardHigh = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: year, alternativeInvestmentReturn: high },
+      canonicalMarketData,
+    ).totalReturn
+
+    const projLow = generateYearlyProjections(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: year, alternativeInvestmentReturn: low },
+      canonicalMarketData,
+    ).find((p) => p.year === year)!.sellNowCumulative
+    const projHigh = generateYearlyProjections(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: year, alternativeInvestmentReturn: high },
+      canonicalMarketData,
+    ).find((p) => p.year === year)!.sellNowCumulative
+
+    expect(cardHigh).toBeGreaterThan(cardLow)
+    expect(projHigh).toBeGreaterThan(projLow)
+    // card 與 chart 升幅一致
+    expect(cardHigh - cardLow).toBeCloseTo(projHigh - projLow, 6)
+  })
+})
+
+// ===========================================
+// FEAT-002 SCOPE #2/#3 — break-even 走 reinvestment-inclusive 線、move-together
+// ===========================================
+
+describe('FEAT-002 #3 — calculateBreakEvenYears', () => {
+  it('canonical 情境回傳整數年或 null，不丟錯', () => {
+    const be = calculateBreakEvenYears(
+      canonicalProperty,
+      canonicalFinancial,
+      canonicalScenario,
+      canonicalMarketData,
+    )
+    expect(be === null || (Number.isInteger(be) && be >= 1 && be <= 30)).toBe(
+      true,
+    )
+  })
+
+  it('提高 alternativeInvestmentReturn 使現在出售線更高 → 損益兩平年數延後或不變（同向連動）', () => {
+    // 用一個會在 30 年內出現損益兩平的情境：房價成長較高，持有逐漸勝出
+    const base = {
+      ...canonicalScenario,
+      priceGrowthRate: 5,
+    }
+    const beLow = calculateBreakEvenYears(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...base, alternativeInvestmentReturn: 1 },
+      canonicalMarketData,
+    )
+    const beHigh = calculateBreakEvenYears(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...base, alternativeInvestmentReturn: 8 },
+      canonicalMarketData,
+    )
+    // 兩者若皆為數字，較高的替代報酬（現在出售線更陡）應使持有更難追上 → 年數 ≥
+    if (beLow !== null && beHigh !== null) {
+      expect(beHigh).toBeGreaterThanOrEqual(beLow)
+    } else {
+      // 允許高 alt 情境在 30 年內追不上（null），這也是「延後」的極端表現
+      expect(beHigh === null || beLow !== null).toBe(true)
+    }
   })
 })

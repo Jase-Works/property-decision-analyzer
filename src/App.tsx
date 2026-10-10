@@ -248,6 +248,7 @@ function App() {
             <ComparisonChart
               result={result}
               holdingYears={scenarioData.holdingPeriodYears}
+              alternativeInvestmentReturn={scenarioData.alternativeInvestmentReturn}
             />
 
             {/* 房價/租金走勢預測 */}

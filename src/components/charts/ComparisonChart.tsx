@@ -15,10 +15,12 @@ import {
   ReferenceLine,
 } from 'recharts';
 import type { AnalysisResult } from '../../types';
+import { sellNowTrajectory } from '../../utils/calculator';
 
 interface ComparisonChartProps {
   result: AnalysisResult | null;
   holdingYears: number;
+  alternativeInvestmentReturn: number; // 替代投資報酬率（%）：fallback 分支的再投資複利率
 }
 
 interface ChartDataPoint {
@@ -27,13 +29,21 @@ interface ChartDataPoint {
   holdAndRent: number;
 }
 
-export function ComparisonChart({ result, holdingYears }: ComparisonChartProps) {
+export function ComparisonChart({
+  result,
+  holdingYears,
+  alternativeInvestmentReturn,
+}: ComparisonChartProps) {
   if (!result) {
     return null;
   }
 
   // 生成每年的數據點
-  const chartData: ChartDataPoint[] = generateChartData(result, holdingYears);
+  const chartData: ChartDataPoint[] = generateChartData(
+    result,
+    holdingYears,
+    alternativeInvestmentReturn
+  );
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
@@ -133,11 +143,16 @@ export function ComparisonChart({ result, holdingYears }: ComparisonChartProps) 
  * - sellNow 線 = 純獲利 + 再投資報酬
  * - holdAndRent 線 = totalReturn（已扣除初始投入）
  */
-function generateChartData(result: AnalysisResult, holdingYears: number): ChartDataPoint[] {
+function generateChartData(
+  result: AnalysisResult,
+  holdingYears: number,
+  alternativeInvestmentReturn: number
+): ChartDataPoint[] {
   const { sellNow, holdAndRent, yearlyProjections } = result;
   const data: ChartDataPoint[] = [];
 
   // 如果有詳細的年度預測，直接使用它（包含 year 0）
+  // 此分支的 sellNowCumulative 已由 sellNowTrajectory 導出（calculator.ts）
   if (yearlyProjections && yearlyProjections.length > 0) {
     yearlyProjections.forEach((proj) => {
       data.push({
@@ -147,25 +162,22 @@ function generateChartData(result: AnalysisResult, holdingYears: number): ChartD
       });
     });
   } else {
-    // 否則使用計算值
-    // 第 0 年：現在出售的純獲利（與卡片一致）
+    // Fallback：沒有 yearlyProjections 時，仍走與主分支相同的 sellNowTrajectory
+    // 公式（用 alternativeInvestmentReturn，不是 annualizedReturn），避免定義漂移。
+    // 第 0 年：現在出售的純獲利（year 0 → pureProfit，與卡片一致）
     data.push({
       year: 0,
-      sellNow: sellNow.pureProfit, // 純獲利，與卡片的 totalReturn 一致
+      sellNow: sellNowTrajectory(sellNow, 0, alternativeInvestmentReturn),
       holdAndRent: 0, // 持有尚未產生報酬
     });
 
-    // 線性插值生成後續年份
+    // 線性插值生成後續年份（持有線為粗略近似，僅在無 projections 時使用）
     const holdAndRentYearlyReturn = holdAndRent.totalReturn / holdingYears;
 
     for (let year = 1; year <= holdingYears; year++) {
-      // 再投資報酬 = 淨收入 × 複利成長
-      const reinvestmentReturn = sellNow.netProceeds * (
-        Math.pow(1 + (result.sellNow.annualizedReturn / 100) || 0, year) - 1
-      );
       data.push({
         year,
-        sellNow: sellNow.pureProfit + reinvestmentReturn,
+        sellNow: sellNowTrajectory(sellNow, year, alternativeInvestmentReturn),
         holdAndRent: holdAndRentYearlyReturn * year,
       });
     }

@@ -153,22 +153,57 @@ export function calculateEffectiveAnnualRent(
   return effectiveRent;
 }
 
+/**
+ * 「現在出售」在第 year 年的累積報酬（唯一定義）
+ *
+ * 把「今天賣房拿到的淨收入」投入替代投資（alternativeInvestmentReturn）後，
+ * 到第 year 年的總報酬。這是整個 app 中「現在出售線」的單一來源：
+ * 卡片（calculateSellNow）、圖表（generateYearlyProjections / ComparisonChart
+ * 兩個分支）、損益兩平（calculateBreakEvenYears）都必須走這個函數，
+ * 才能在 alternativeInvestmentReturn 改變時一起連動。
+ *
+ * 公式：pureProfit + netProceeds × ((1 + alt/100)^year − 1)
+ *   - year = 0 → pureProfit（還沒有時間再投資）
+ *   - 使用 alternativeInvestmentReturn（替代投資報酬率），
+ *     絕不使用 sellNow.annualizedReturn（那是房產本身的年化，語意不同）。
+ *
+ * @param sellNow calculateSellNow 的結果（提供 pureProfit / netProceeds）
+ * @param year 再投資的年數
+ * @param alternativeInvestmentReturn 替代投資報酬率（%）
+ * @returns 第 year 年的「現在出售」累積總報酬（萬元）
+ */
+export function sellNowTrajectory(
+  sellNow: SellNowResult,
+  year: number,
+  alternativeInvestmentReturn: number
+): number {
+  return (
+    sellNow.pureProfit +
+    sellNow.netProceeds *
+      (Math.pow(1 + alternativeInvestmentReturn / 100, year) - 1)
+  );
+}
+
 // ===========================================
 // 主要計算函數
 // ===========================================
 
 /**
  * 計算「現在出售」情境
- * 
- * 語意：「現在出售」= 今天立刻賣
+ *
+ * 語意：「現在出售」= 今天立刻賣，再把淨收入投入替代投資
  * - 預估售價 = 當前市價（basePrice），不套用成長率
- * - 無再投資報酬（今天賣今天拿錢）
- * - 總報酬 = 純獲利
+ * - 純獲利（pureProfit）= 淨收入 − 初始投入（今天賣的即時損益）
+ * - 再投資報酬 = 淨收入投入 alternativeInvestmentReturn 到持有期末的複利成長
+ * - 總報酬 = 純獲利 + 再投資報酬（與圖表、損益兩平共用 sellNowTrajectory）
+ *
+ * 這樣「現在出售」才能和「持有出租」在同一個時間視野（holdingPeriodYears）
+ * 下公平比較；再投資一律使用 scenario.alternativeInvestmentReturn。
  */
 export function calculateSellNow(
   property: PropertyData,
   financial: FinancialData,
-  _scenario: ScenarioData, // 「現在出售」不使用情境參數，保留以維持 API 相容性
+  scenario: ScenarioData,
   marketData: MarketData | null
 ): SellNowResult {
   // 預估售價 = 當前市價（使用市場均價或購入價）
@@ -204,11 +239,27 @@ export function calculateSellNow(
   // 純獲利 = 淨收入 - 初始投入
   const pureProfit = netProceeds - initialInvestment;
   
-  // 「現在出售」無再投資報酬（今天賣今天拿錢）
-  const reinvestmentReturn = 0;
-  
-  // 「現在出售」總報酬 = 純獲利（無再投資）
-  const totalReturn = pureProfit;
+  // 再投資報酬 + 總報酬：透過共用的 sellNowTrajectory 計算，
+  // 在設定的持有期末（scenario.holdingPeriodYears）用 alternativeInvestmentReturn 複利。
+  // 先組一個 partial result 餵給 helper（它只讀 pureProfit / netProceeds）。
+  const partial: SellNowResult = {
+    estimatedSellingPrice,
+    transactionCosts,
+    remainingLoan,
+    capitalGainsTax,
+    netProceeds,
+    initialInvestment,
+    pureProfit,
+    reinvestmentReturn: 0,
+    totalReturn: pureProfit,
+    annualizedReturn: 0,
+  };
+  const totalReturn = sellNowTrajectory(
+    partial,
+    scenario.holdingPeriodYears,
+    scenario.alternativeInvestmentReturn
+  );
+  const reinvestmentReturn = totalReturn - pureProfit;
   
   // 年化報酬率：基於從購入到現在的實際持有年數
   const annualizedReturn = initialInvestment > 0 && holdingYears > 0
@@ -315,6 +366,7 @@ export function calculateHoldAndRent(
     totalRentalIncome,
     totalHoldingCosts,
     totalMortgagePayments,
+    totalInterestPaid,
     principalRepaid,
     remainingLoan: remainingFuture,
     futureSellingPrice,
@@ -326,7 +378,31 @@ export function calculateHoldAndRent(
 }
 
 /**
+ * 損益兩平時間價值處理：是否把「持有 vs 現在出售」折現後再比較。
+ *
+ * 設為 false（預設，低風險）：採名目（nominal）比較——
+ *   直接比第 year 年的名目報酬，不折現。優點是數字與卡片/圖表完全一致、
+ *   不引入隱藏假設；缺點是忽略「持有要等 year 年、現在出售當下就能處分」
+ *   的時間遞延差異（此遞延差異已在註解與 UI 標註中明確揭露）。
+ *
+ * 設為 true：採 NPV 折現比較——
+ *   兩邊都用 DISCOUNT_RATE 折回現值再比。折現率是「機會成本率」，
+ *   明確等於 scenario.alternativeInvestmentReturn（具名、非魔術數字）。
+ *   折現會懲罰較晚才實現的現金流，因此折現後的損益兩平年數
+ *   通常 ≥ 名目基準。
+ */
+const DISCOUNT_BREAK_EVEN = false;
+
+/**
  * 計算損益兩平年數
+ *
+ * 作法：對 year = 1→30 做「線性掃描」（linear scan，逐年遞增比較），
+ * 找出「持有出租」首次不劣於「現在出售（含再投資）」的年份。
+ * 現在出售一律走共用的 sellNowTrajectory（再投資 inclusive，
+ * 用 scenario.alternativeInvestmentReturn），確保與卡片、圖表同一定義。
+ *
+ * 時間價值：預設採名目比較（見 DISCOUNT_BREAK_EVEN 註解）。若開啟折現，
+ * 折現率 = scenario.alternativeInvestmentReturn（機會成本，具名常數）。
  */
 export function calculateBreakEvenYears(
   property: PropertyData,
@@ -334,18 +410,37 @@ export function calculateBreakEvenYears(
   scenario: ScenarioData,
   marketData: MarketData | null
 ): number | null {
-  // 二分搜尋找損益兩平點
+  // 折現率（機會成本）：具名來源，非魔術數字。
+  const DISCOUNT_RATE = scenario.alternativeInvestmentReturn;
+
+  // 線性掃描 year 1 → 30，找損益兩平點
   for (let year = 1; year <= 30; year++) {
     const testScenario = { ...scenario, holdingPeriodYears: year };
     const sellNow = calculateSellNow(property, financial, testScenario, marketData);
     const holdAndRent = calculateHoldAndRent(property, financial, testScenario, marketData);
-    
-    // 找到持有開始優於出售的年份
-    if (holdAndRent.totalReturn >= sellNow.totalReturn) {
+
+    // 現在出售（含再投資）在第 year 年的累積報酬——與卡片/圖表同一條線
+    const sellNowLine = sellNowTrajectory(
+      sellNow,
+      year,
+      scenario.alternativeInvestmentReturn
+    );
+
+    let holdValue = holdAndRent.totalReturn;
+    let sellValue = sellNowLine;
+    if (DISCOUNT_BREAK_EVEN) {
+      // NPV 折現：兩邊同用機會成本率折回現值再比較
+      const discountFactor = Math.pow(1 + DISCOUNT_RATE / 100, year);
+      holdValue = holdValue / discountFactor;
+      sellValue = sellValue / discountFactor;
+    }
+
+    // 找到持有開始不劣於出售的年份
+    if (holdValue >= sellValue) {
       return year;
     }
   }
-  
+
   return null; // 30 年內無法達到損益兩平
 }
 
@@ -376,16 +471,16 @@ export function generateYearlyProjections(
       });
     } else {
       const holdResult = calculateHoldAndRent(property, financial, testScenario, marketData);
-      // 再投資報酬 = 淨收入 × 複利成長（把賣房所得再投資）
-      const reinvestmentReturn = sellNowBase.netProceeds * (
-        Math.pow(1 + scenario.alternativeInvestmentReturn / 100, year) - 1
+      // 現在出售累積報酬：走共用的 sellNowTrajectory（與卡片、損益兩平同一定義）
+      const sellNowTotalReturn = sellNowTrajectory(
+        sellNowBase,
+        year,
+        scenario.alternativeInvestmentReturn
       );
-      // 總報酬 = 純獲利 + 再投資報酬
-      const sellNowTotalReturn = sellNowBase.pureProfit + reinvestmentReturn;
       
       projections.push({
         year,
-        sellNowCumulative: sellNowTotalReturn, // 用修正後的總報酬
+        sellNowCumulative: sellNowTotalReturn, // helper 導出，與卡片一致
         holdAndRentCumulative: holdResult.totalReturn, // 純報酬（已扣初始投入）
         rentalIncome: holdResult.totalRentalIncome / year,
         holdingCosts: holdResult.totalHoldingCosts / year,

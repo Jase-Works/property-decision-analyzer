@@ -45,6 +45,9 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
           {breakEvenYears !== null && (
             <p className="mt-2 text-sm text-white/80">
               💡 損益兩平點：約 {breakEvenYears.toFixed(1)} 年
+              <span className="block text-xs text-white/60 mt-0.5">
+                比較基準：持有出租 vs 現在出售（含再投資，名目值）
+              </span>
             </p>
           )}
         </div>
@@ -196,12 +199,15 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
           <div className="text-center p-4 bg-white rounded-lg">
             <p className="text-sm text-gray-500 mb-1">現金流考量</p>
             <p className="text-lg font-bold text-gray-900">
-              {holdAndRent.totalRentalIncome - holdAndRent.totalHoldingCosts - holdAndRent.totalMortgagePayments > 0 
+              {holdAndRent.totalRentalIncome - holdAndRent.totalHoldingCosts - holdAndRent.totalInterestPaid > 0 
                 ? '租金正現金流' 
                 : '租金負現金流'}
             </p>
             <p className="text-xs text-gray-500 mt-1">
-              月均：{formatMoney((holdAndRent.totalRentalIncome - holdAndRent.totalHoldingCosts - holdAndRent.totalMortgagePayments) / holdingYears / 12 * 10000, 0)} 元
+              月均：{formatMoney((holdAndRent.totalRentalIncome - holdAndRent.totalHoldingCosts - holdAndRent.totalInterestPaid) / holdingYears / 12 * 10000, 0)} 元
+            </p>
+            <p className="text-[10px] text-gray-400 mt-1">
+              只扣利息（本金計入資產），與上方總報酬同基準
             </p>
           </div>
         </div>
