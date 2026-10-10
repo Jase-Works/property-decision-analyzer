@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-003",
+  "type": "fix",
+  "description": "Edge-case guards (SCOPE #6, audit §5). Make annualizedReturn and dependent fields NaN/Infinity-safe and have the UI render a '—' sentinel instead of 'NaN%'/'Infinity%'. Depends on FEAT-002 because it hardens the final form of calculateSellNow/calculateHoldAndRent.",
+  "status": "completed",
+  "steps": [
+    "calculator.ts calculateSellNow + calculateHoldAndRent: guard annualizedReturn against years=0 (power ^(1/0)), initialInvestment<=0, and negative base to Math.pow (negative^fractional -> NaN). Return a consistent sentinel; either widen annualizedReturn type to number|null or return NaN and let the UI test Number.isFinite. Pick ONE and apply to both functions identically.",
+    "calculator.ts calculateHoldAndRent with holdingPeriodYears=0: ensure finite, coherent fields (no Infinity) — rent loop yields 0, totalReturn finite, annualizedReturn sentinel.",
+    "predictor.ts generateHistoricalData / generatePrediction: guard currentPricePerPing===0 and currentMonthlyRent===0 divisions (priceIndex/rentIndex) to avoid Infinity/NaN.",
+    "predictor.ts getLatestEconomicData: guard recentSalaries.length<2 and recentPop.length<2 (divide-by-zero) -> fall back to the documented defaults (cpi 2.0 etc.).",
+    "ResultsPanel.tsx (and any annualizedReturn display): render the sentinel as '—' instead of toFixed on NaN/Infinity (test Number.isFinite before formatting)."
+  ],
+  "acceptance_criteria": [
+    "years=0: annualizedReturn is the sentinel (not Infinity); calculateHoldAndRent(..., holdingPeriodYears:0) returns finite fields.",
+    "initialInvestment<=0 (loan>=purchase): annualizedReturn sentinel; no NaN leaks into totalReturn.",
+    "Negative-equity case (remainingFuture>sale net): totalReturn negative but annualizedReturn sentinel (not NaN).",
+    "predictor: currentPricePerPing=0 and recentSalaries.length<2 produce finite output / documented defaults, never NaN.",
+    "ResultsPanel renders '—' for a non-finite annualizedReturn."
+  ],
+  "verification": [
+    "npm run test",
+    "npm run build",
+    "npm run lint"
+  ],
+  "blocked_reason": null,
+  "findings": "Implemented. Sentinel convention chosen: NaN (kept annualizedReturn:number; UI tests Number.isFinite and renders '—'). This avoids widening the type and rippling through all consumers.\n\ncalculator.ts: added ANNUALIZED_RETURN_SENTINEL (=NaN) + shared annualizedReturnOrSentinel(initialInvestment, totalReturn, years) applied IDENTICALLY in calculateSellNow and calculateHoldAndRent. Guards: years<=0, initialInvestment<=0, and base=(initialInvestment+totalReturn)/initialInvestment < 0 (negative-equity -> would be NaN via fractional power). calculateHoldAndRent at holdingPeriodYears=0 is finite in all other fields by construction (rent loop runs 0x -> 0; principalRepaid = remainingNow-remainingNow = 0; futureSellingPrice = currentPrice*(1)^0 = currentPrice); only annualizedReturn becomes the sentinel. Note: calculateSellNow annualizes on actual holdingYears (from purchaseDate), unchanged semantics; the canonical fixture's future purchaseDate makes holdingYears=0 so sell-now annualizedReturn is now the sentinel instead of a hardcoded 0 — this is a non-user-visible internal change (ResultsPanel now shows '—' instead of '0.00%' only in that degenerate case, which is the intended sentinel rendering, within scope).\n\npredictor.ts: generateHistoricalData + generatePrediction guard priceIndex/rentIndex divisions when currentPricePerPing===0 / currentMonthlyRent===0 (-> 0 instead of Infinity/NaN); summary cumulativePriceChange/cumulativeRentChange guarded likewise. getLatestEconomicData guards recentSalaries.length<2 and recentPop.length<2 (divide-by-(length-1)=0) by falling back to BASELINE_SCENARIO documented defaults (salary 2.5, population -0.3); cpi already had `|| 2.0`.\n\nResultsPanel.tsx: added formatPercent(value) returning '—' for non-finite; applied to both annualizedReturn displays and guarded the '年化報酬率差' difference (shows '—' if either operand non-finite).\n\nTests: calculator.test.ts +5 (holdingPeriodYears=0 finite+sentinel; initialInvestment<=0 sentinel w/ finite totalReturn for both functions; negative-equity base<0 sentinel). predictor.test.ts NEW (model oracle regression lock: predictPriceGrowthRate baseline ~7.01, override short-circuits; zero currentPricePerPing / currentMonthlyRent produce finite indices; getLatestEconomicData all-finite; fallback constants = baseline defaults).\n\nVerification: npm run test -> 30 passed (was 18). npm run build -> 0 TS errors. npm run lint (oxlint) -> 0 errors, 16 pre-existing warnings (none in changed files). npx playwright test --list -> still 3 e2e tests. No sentinel widening to number|null; type unchanged."
+}

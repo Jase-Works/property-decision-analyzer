@@ -104,7 +104,7 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                 </span>
               </div>
               <p className="text-xs text-gray-500 mt-1">
-                年化報酬率：{sellNow.annualizedReturn.toFixed(2)}%
+                年化報酬率：{formatPercent(sellNow.annualizedReturn)}
               </p>
             </div>
           </div>
@@ -167,7 +167,7 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                 </span>
               </div>
               <p className="text-xs text-gray-500 mt-1">
-                年化報酬率：{holdAndRent.annualizedReturn.toFixed(2)}%
+                年化報酬率：{formatPercent(holdAndRent.annualizedReturn)}
               </p>
             </div>
           </div>
@@ -193,7 +193,9 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
           <div className="text-center p-4 bg-white rounded-lg">
             <p className="text-sm text-gray-500 mb-1">年化報酬率差</p>
             <p className="text-2xl font-bold text-gray-900">
-              {Math.abs(sellNow.annualizedReturn - holdAndRent.annualizedReturn).toFixed(2)}%
+              {Number.isFinite(sellNow.annualizedReturn) && Number.isFinite(holdAndRent.annualizedReturn)
+                ? `${Math.abs(sellNow.annualizedReturn - holdAndRent.annualizedReturn).toFixed(2)}%`
+                : '—'}
             </p>
           </div>
           <div className="text-center p-4 bg-white rounded-lg">
@@ -221,4 +223,12 @@ function formatMoney(value: number, decimals: number = 1): string {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals 
   });
+}
+
+/**
+ * 格式化年化報酬率。非有限值（NaN / Infinity，即計算引擎的 sentinel）
+ * 一律顯示 '—'，而不是 'NaN%' / 'Infinity%'。
+ */
+function formatPercent(value: number): string {
+  return Number.isFinite(value) ? `${value.toFixed(2)}%` : '—';
 }

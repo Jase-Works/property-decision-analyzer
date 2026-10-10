@@ -361,3 +361,122 @@ describe('FEAT-002 #3 — calculateBreakEvenYears', () => {
     }
   })
 })
+
+// ===========================================
+// FEAT-003 SCOPE #6 — 邊界守衛：annualizedReturn sentinel、欄位有限
+// ===========================================
+//
+// sentinel 慣例：NaN。UI 以 Number.isFinite 判斷，非有限值顯示 '—'。
+// 以下驗證 years=0 / initialInvestment<=0 / 負權益 三種無法定義的情況
+// 一律回傳 NaN（而非 Infinity 或污染其他欄位），且其餘數值欄位仍有限。
+
+/** 一組數值欄位是否全部有限（NaN / Infinity 皆算不有限）。 */
+function allFinite(values: number[]): boolean {
+  return values.every((v) => Number.isFinite(v))
+}
+
+describe('FEAT-003 #6 — calculateHoldAndRent 邊界守衛', () => {
+  it('holdingPeriodYears=0：annualizedReturn 為 sentinel(NaN)、其餘欄位有限（無 Infinity）', () => {
+    const r = calculateHoldAndRent(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: 0 },
+      canonicalMarketData,
+    )
+    // annualizedReturn 無法定義（1/0）→ sentinel，且不得是 Infinity
+    expect(Number.isNaN(r.annualizedReturn)).toBe(true)
+    expect(r.annualizedReturn).not.toBe(Infinity)
+    // 其餘欄位必須全部有限
+    expect(
+      allFinite([
+        r.totalRentalIncome,
+        r.totalHoldingCosts,
+        r.totalMortgagePayments,
+        r.totalInterestPaid,
+        r.principalRepaid,
+        r.remainingLoan,
+        r.futureSellingPrice,
+        r.futureTransactionCosts,
+        r.futureCapitalGainsTax,
+        r.totalReturn,
+      ]),
+    ).toBe(true)
+    // year=0：租金迴圈 0 次 → 累計租金/持有成本為 0，已還本金為 0
+    expect(r.totalRentalIncome).toBe(0)
+    expect(r.totalHoldingCosts).toBe(0)
+    expect(r.principalRepaid).toBeCloseTo(0, 10)
+  })
+
+  it('initialInvestment<=0（貸款≥購入價）：annualizedReturn sentinel，totalReturn 不含 NaN', () => {
+    const r = calculateHoldAndRent(
+      canonicalProperty,
+      { ...canonicalFinancial, loanAmount: 1000 }, // 貸款 = 購入價 → 初始投入 0
+      canonicalScenario,
+      canonicalMarketData,
+    )
+    expect(Number.isNaN(r.annualizedReturn)).toBe(true)
+    expect(Number.isFinite(r.totalReturn)).toBe(true) // sentinel 不滲漏進 totalReturn
+  })
+
+  it('負權益情況（巨額虧損，base<0）：totalReturn 為負但 annualizedReturn 為 sentinel（非 NaN 以外的髒值）', () => {
+    // 構造 base = (initialInvestment + totalReturn)/initialInvestment < 0：
+    // 房價大幅下跌 + 幾乎無租金收入，使 totalReturn 遠低於 -initialInvestment。
+    const crashScenario: ScenarioData = {
+      ...canonicalScenario,
+      holdingPeriodYears: 5,
+      priceGrowthRate: -30, // 房價崩跌
+      rentGrowthRate: 0,
+    }
+    const r = calculateHoldAndRent(
+      canonicalProperty,
+      { ...canonicalFinancial, expectedMonthlyRent: 0 }, // 無租金收入
+      crashScenario,
+      canonicalMarketData,
+    )
+    const initialInvestment =
+      canonicalProperty.purchasePrice - canonicalFinancial.loanAmount
+    // 確認確實是負權益（否則本測試前提不成立）
+    expect(r.totalReturn).toBeLessThan(-initialInvestment)
+    expect(Number.isNaN(r.annualizedReturn)).toBe(true)
+  })
+})
+
+describe('FEAT-003 #6 — calculateSellNow 邊界守衛', () => {
+  it('holdingYears=0（canonical 購入日為未來 → 實際持有 0 年）：annualizedReturn sentinel', () => {
+    // canonicalProperty.purchaseDate 設為未來，calculateHoldingYears clamp 到 0，
+    // 年化以實際持有年數為基準 → years=0 → sentinel。
+    const r = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      canonicalScenario,
+      canonicalMarketData,
+    )
+    expect(Number.isNaN(r.annualizedReturn)).toBe(true)
+    expect(r.annualizedReturn).not.toBe(Infinity)
+    // 其餘欄位有限
+    expect(
+      allFinite([
+        r.estimatedSellingPrice,
+        r.transactionCosts,
+        r.remainingLoan,
+        r.capitalGainsTax,
+        r.netProceeds,
+        r.initialInvestment,
+        r.pureProfit,
+        r.reinvestmentReturn,
+        r.totalReturn,
+      ]),
+    ).toBe(true)
+  })
+
+  it('initialInvestment<=0（貸款≥購入價）：annualizedReturn sentinel、totalReturn 有限', () => {
+    const r = calculateSellNow(
+      canonicalProperty,
+      { ...canonicalFinancial, loanAmount: 1000 },
+      canonicalScenario,
+      canonicalMarketData,
+    )
+    expect(Number.isNaN(r.annualizedReturn)).toBe(true)
+    expect(Number.isFinite(r.totalReturn)).toBe(true)
+  })
+})

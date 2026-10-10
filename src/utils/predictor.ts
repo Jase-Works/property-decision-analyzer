@@ -212,14 +212,18 @@ function generateHistoricalData(
     const propertyValue = priceValue * propertyArea * 10000;
     const grossYield = propertyValue > 0 ? (annualRent / propertyValue) * 100 : 0;
     
+    // 指數基準為當前值；當前值為 0 時以 0 代替，避免 Infinity/NaN
+    const priceIndex = currentPricePerPing > 0 ? (priceValue / currentPricePerPing) * 100 : 0;
+    const rentIndex = currentMonthlyRent > 0 ? (rentValue / currentMonthlyRent) * 100 : 0;
+
     historical.push({
       year,
       isHistorical: true,
-      priceIndex: (priceValue / currentPricePerPing) * 100,
+      priceIndex,
       priceValue,
       priceConfidenceLower: priceValue,
       priceConfidenceUpper: priceValue,
-      rentIndex: (rentValue / currentMonthlyRent) * 100,
+      rentIndex,
       rentValue,
       rentConfidenceLower: rentValue,
       rentConfidenceUpper: rentValue,
@@ -272,14 +276,18 @@ export function generatePrediction(
     const propertyValue = priceValue * propertyArea * 10000; // 轉換為元
     const grossYield = propertyValue > 0 ? (annualRent / propertyValue) * 100 : 0;
     
+    // 指數基準為當前值；當前值為 0 時以 0 代替，避免 Infinity/NaN
+    const priceIndex = currentPricePerPing > 0 ? (priceValue / currentPricePerPing) * 100 : 0;
+    const rentIndex = currentMonthlyRent > 0 ? (rentValue / currentMonthlyRent) * 100 : 0;
+
     predicted.push({
       year: currentYear + y,
       isHistorical: false,
-      priceIndex: (priceValue / currentPricePerPing) * 100,
+      priceIndex,
       priceValue,
       priceConfidenceLower: priceCI.lower,
       priceConfidenceUpper: priceCI.upper,
-      rentIndex: (rentValue / currentMonthlyRent) * 100,
+      rentIndex,
       rentValue,
       rentConfidenceLower: rentCI.lower,
       rentConfidenceUpper: rentCI.upper,
@@ -296,8 +304,11 @@ export function generatePrediction(
   
   // 計算摘要
   const lastPrediction = predicted[predicted.length - 1];
-  const cumulativePriceChange = ((lastPrediction.priceValue / currentPricePerPing) - 1) * 100;
-  const cumulativeRentChange = ((lastPrediction.rentValue / currentMonthlyRent) - 1) * 100;
+  // 累計變化率以當前值為基準；當前值為 0 時以 0 代替，避免 Infinity/NaN
+  const cumulativePriceChange =
+    currentPricePerPing > 0 ? ((lastPrediction.priceValue / currentPricePerPing) - 1) * 100 : 0;
+  const cumulativeRentChange =
+    currentMonthlyRent > 0 ? ((lastPrediction.rentValue / currentMonthlyRent) - 1) * 100 : 0;
   const confidenceRating = getConfidenceRating(horizon);
   
   return {
@@ -350,23 +361,37 @@ export function getLatestEconomicData(): {
   // 取得最新的 CPI 年增率
   const latestCpi = cpiRecords[cpiRecords.length - 1];
   
-  // 計算近 3 年薪資平均成長率
+  // 計算近 3 年薪資平均成長率。
+  // 不足 2 筆無法計算年增率（分母 length-1 = 0 → 除以 0），
+  // 回退至基準情境文件化預設值（salaryGrowthRate 2.5）。
   const recentSalaries = salaryRecords.slice(-4);
-  let salaryGrowthSum = 0;
-  for (let i = 1; i < recentSalaries.length; i++) {
-    const growth = ((recentSalaries[i].averageMonthly - recentSalaries[i - 1].averageMonthly) / recentSalaries[i - 1].averageMonthly) * 100;
-    salaryGrowthSum += growth;
+  let avgSalaryGrowth: number;
+  if (recentSalaries.length < 2) {
+    avgSalaryGrowth = BASELINE_SCENARIO.assumptions.salaryGrowthRate;
+  } else {
+    let salaryGrowthSum = 0;
+    for (let i = 1; i < recentSalaries.length; i++) {
+      const growth = ((recentSalaries[i].averageMonthly - recentSalaries[i - 1].averageMonthly) / recentSalaries[i - 1].averageMonthly) * 100;
+      salaryGrowthSum += growth;
+    }
+    avgSalaryGrowth = salaryGrowthSum / (recentSalaries.length - 1);
   }
-  const avgSalaryGrowth = salaryGrowthSum / (recentSalaries.length - 1);
   
-  // 計算近 3 年人口平均變化率
+  // 計算近 3 年人口平均變化率。
+  // 不足 2 筆無法計算（分母 length-1 = 0 → 除以 0），
+  // 回退至基準情境文件化預設值（populationGrowthRate -0.3）。
   const recentPop = fertilityRecords.slice(-4);
-  let popGrowthSum = 0;
-  for (let i = 1; i < recentPop.length; i++) {
-    const growth = ((recentPop[i].population - recentPop[i - 1].population) / recentPop[i - 1].population) * 100;
-    popGrowthSum += growth;
+  let avgPopGrowth: number;
+  if (recentPop.length < 2) {
+    avgPopGrowth = BASELINE_SCENARIO.assumptions.populationGrowthRate;
+  } else {
+    let popGrowthSum = 0;
+    for (let i = 1; i < recentPop.length; i++) {
+      const growth = ((recentPop[i].population - recentPop[i - 1].population) / recentPop[i - 1].population) * 100;
+      popGrowthSum += growth;
+    }
+    avgPopGrowth = popGrowthSum / (recentPop.length - 1);
   }
-  const avgPopGrowth = popGrowthSum / (recentPop.length - 1);
   
   return {
     cpiGrowthRate: latestCpi?.yoyChange || 2.0,

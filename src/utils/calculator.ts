@@ -184,6 +184,48 @@ export function sellNowTrajectory(
   );
 }
 
+/**
+ * 年化報酬率的 sentinel（哨兵值）
+ *
+ * 當年化報酬率在數學上無法定義時回傳此值，而非 Infinity / NaN 的隨機污染：
+ *   - years = 0：指數 1/years = 1/0 → Infinity（複利期數為 0 無意義）
+ *   - initialInvestment <= 0：分母 ≤ 0（貸款 ≥ 購入價，無頭期款基準）
+ *   - 複利底數為負：(1 + totalReturn/initialInvestment) < 0 時取分數次方 → NaN
+ *     （負權益／虧損超過本金，年化無實數解）
+ *
+ * 慣例：全專案統一用 NaN 當 sentinel；UI 以 Number.isFinite 判斷，
+ * 非有限值一律顯示 '—'。calculateSellNow 與 calculateHoldAndRent 兩邊
+ * 必須套用「完全相同」的守衛邏輯（見 annualizedReturnOrSentinel）。
+ */
+const ANNUALIZED_RETURN_SENTINEL = NaN;
+
+/**
+ * 計算年化報酬率，無法定義時回傳 ANNUALIZED_RETURN_SENTINEL（NaN）。
+ *
+ * 公式：((initialInvestment + totalReturn) / initialInvestment)^(1/years) − 1，再 ×100。
+ *
+ * 守衛（任一成立即回 sentinel）：
+ *   1. years <= 0            → 期數無意義（避免 ^(1/0) = Infinity）
+ *   2. initialInvestment <= 0 → 無正的投入基準（避免除以 0 或負數）
+ *   3. base < 0              → 負底數取分數次方 → NaN（負權益）
+ *
+ * base = (initialInvestment + totalReturn) / initialInvestment。
+ */
+function annualizedReturnOrSentinel(
+  initialInvestment: number,
+  totalReturn: number,
+  years: number
+): number {
+  if (years <= 0 || initialInvestment <= 0) {
+    return ANNUALIZED_RETURN_SENTINEL;
+  }
+  const base = (initialInvestment + totalReturn) / initialInvestment;
+  if (base < 0) {
+    return ANNUALIZED_RETURN_SENTINEL;
+  }
+  return (Math.pow(base, 1 / years) - 1) * 100;
+}
+
 // ===========================================
 // 主要計算函數
 // ===========================================
@@ -261,10 +303,14 @@ export function calculateSellNow(
   );
   const reinvestmentReturn = totalReturn - pureProfit;
   
-  // 年化報酬率：基於從購入到現在的實際持有年數
-  const annualizedReturn = initialInvestment > 0 && holdingYears > 0
-    ? (Math.pow((initialInvestment + totalReturn) / initialInvestment, 1 / holdingYears) - 1) * 100
-    : 0;
+  // 年化報酬率：基於從購入到現在的實際持有年數。
+  // 透過共用 sentinel 守衛（years=0 / initialInvestment<=0 / 負底數 → NaN），
+  // 與 calculateHoldAndRent 同一套邏輯。
+  const annualizedReturn = annualizedReturnOrSentinel(
+    initialInvestment,
+    totalReturn,
+    holdingYears
+  );
   
   return {
     estimatedSellingPrice,
@@ -356,11 +402,16 @@ export function calculateHoldAndRent(
     (futureSellingPrice - futureTransactionCosts - remainingFuture - futureCapitalGainsTax) -
     (property.purchasePrice - financial.loanAmount); // 減去初始投入
   
-  // 年化報酬率
+  // 年化報酬率：與 calculateSellNow 共用同一套 sentinel 守衛
+  // （years=0 / initialInvestment<=0 / 負底數 → NaN）。
+  // 其餘欄位在 years=0 時本就有限（租金迴圈 0 次 → 0、本金差 0、
+  // futureSellingPrice = currentPrice × (1)^0 = currentPrice），不會產生 Infinity。
   const initialInvestment = property.purchasePrice - financial.loanAmount;
-  const annualizedReturn = initialInvestment > 0
-    ? (Math.pow((initialInvestment + totalReturn) / initialInvestment, 1 / years) - 1) * 100
-    : 0;
+  const annualizedReturn = annualizedReturnOrSentinel(
+    initialInvestment,
+    totalReturn,
+    years
+  );
   
   return {
     totalRentalIncome,
