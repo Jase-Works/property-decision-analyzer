@@ -1,0 +1,5 @@
+Listing tests:
+  street-pricing.spec.ts:4:3 › Street-level pricing feature › should display street-level pricing for Banqiao addresses
+  street-pricing.spec.ts:29:3 › Street-level pricing feature › should fallback to district pricing for unknown streets
+  street-pricing.spec.ts:53:3 › Street-level pricing feature › should show known streets in cache for Banqiao
+Total: 3 tests in 1 file

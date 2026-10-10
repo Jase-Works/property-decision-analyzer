@@ -1,0 +1,13 @@
+
+> property-decision-analyzer@0.0.0 test
+> vitest run
+
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+
+ Test Files  4 passed (4)
+      Tests  114 passed (114)
+   Start at  01:57:37
+   Duration  136ms (transform 74%, import 14%, tests 8%, worker 4%)
+
