@@ -1,0 +1,68 @@
+RED run: 2026-10-10T17:16:39Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+ ❯ src/utils/mcpClient.test.ts (5 tests | 4 failed) 3ms
+   ❯ aggregateSalesByDistrict — 送出 transaction_year_range（NEVER year_range） (1)
+     × 以 transaction_year_range 查詢，args 不含 year_range 2ms
+   ❯ fetchDistrictCounts — city-wide 件數 map + graceful degradation (3)
+     × 成功 → 回傳 district→count map 0ms
+     × MCP 丟錯 → 回傳 null（不丟錯，graceful degradation） 0ms
+     × MCP 回傳空 aggregations → 回傳空 map（不丟錯） 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/mcpClient.test.ts > aggregateSalesByDistrict — 送出 transaction_year_range（NEVER year_range） > 以 transaction_year_range 查詢，args 不含 year_range
+TypeError: aggregateSalesByDistrict is not a function
+ ❯ src/utils/mcpClient.test.ts:32:26
+     30|
+     31|     const client = new McpClient('fake-config')
+     32|     const result = await aggregateSalesByDistrict(client, '台北市', 114)
+       |                          ^
+     33|
+     34|     // 驗證呼叫參數
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/utils/mcpClient.test.ts > fetchDistrictCounts — city-wide 件數 map + graceful degradation > 成功 → 回傳 district→count map
+TypeError: fetchDistrictCounts is not a function
+ ❯ src/utils/mcpClient.test.ts:60:26
+     58|     } as never)
+     59|
+     60|     const counts = await fetchDistrictCounts('fake-config', '台北市', 114)
+       |                          ^
+     61|     expect(counts).not.toBeNull()
+     62|     expect(counts!['大安區']).toBe(2191)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/utils/mcpClient.test.ts > fetchDistrictCounts — city-wide 件數 map + graceful degradation > MCP 丟錯 → 回傳 null（不丟錯，graceful degradation）
+TypeError: fetchDistrictCounts is not a function
+ ❯ src/utils/mcpClient.test.ts:68:26
+     66|   it('MCP 丟錯 → 回傳 null（不丟錯，graceful degradation）', async () => {
+     67|     vi.spyOn(McpClient.prototype, 'callTool').mockRejectedValue(new Er…
+     68|     const counts = await fetchDistrictCounts('fake-config', '台北市', 114)
+       |                          ^
+     69|     expect(counts).toBeNull()
+     70|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  src/utils/mcpClient.test.ts > fetchDistrictCounts — city-wide 件數 map + graceful degradation > MCP 回傳空 aggregations → 回傳空 map（不丟錯）
+TypeError: fetchDistrictCounts is not a function
+ ❯ src/utils/mcpClient.test.ts:77:26
+     75|       aggregations: [],
+     76|     } as never)
+     77|     const counts = await fetchDistrictCounts('fake-config', '台北市', 114)
+       |                          ^
+     78|     expect(counts).toEqual({})
+     79|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 1 passed (5)
+   Start at  01:16:39
+   Duration  93ms (transform 73%, import 14%, tests 9%, worker 4%)
+

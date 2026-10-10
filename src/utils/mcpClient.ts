@@ -7,6 +7,7 @@
  */
 
 import type { MarketData } from '../types';
+import { rocToTransactionYearRange } from './liquidity';
 
 // ===========================================
 // YoY 假設常數（ASSUMPTION, not real YoY data）
@@ -73,6 +74,17 @@ interface ActualRentalsResult {
     min: number;
     max: number;
   };
+}
+
+// FUNRAISE 全城各區成交聚合結果（design §6.2）
+interface AggregateSalesByDistrictResult {
+  city: string;
+  aggregations: Array<{
+    district: string;
+    transaction_count: number;  // 該區成交件數（流動性指標），非移轉棟數
+    avg_price: number;          // 元（whole-transaction）
+    median_price: number;       // 元（whole-transaction）
+  }>;
 }
 
 /**
@@ -239,6 +251,86 @@ export class McpClient {
       min_area: options?.minArea,
       max_area: options?.maxArea,
     });
+  }
+
+  /**
+   * 查詢全城各區成交聚合（design §6.2）。
+   *
+   * ⚠️ 件數必須以「成交年範圍」(transaction_year_range) 查詢——何時「售出／成交」，
+   * 絕不可用 year_range（建物完工年）。透過具名 helper rocToTransactionYearRange
+   * 建立範圍，從結構上杜絕 audit 曾出現的 2.7× 混用 bug。
+   */
+  async aggregateSalesByDistrict(
+    city: string,
+    rocYear: number
+  ): Promise<AggregateSalesByDistrictResult> {
+    return this.callTool<AggregateSalesByDistrictResult>(
+      'actual-price-sale__aggregate_sales_by_district',
+      {
+        city,
+        // 具名 helper：counts 永遠用 transaction_year_range，NEVER year_range
+        transaction_year_range: rocToTransactionYearRange(rocYear),
+      }
+    );
+  }
+}
+
+/**
+ * 以既有 client 查詢全城各區成交聚合（薄 wrapper，便於測試注入 mock client）。
+ *
+ * design §6.2：回傳形狀 { city, aggregations: [{ district, transaction_count, … }] }。
+ * 件數一律透過 transaction_year_range（當 sold），NEVER year_range。
+ */
+export async function aggregateSalesByDistrict(
+  client: McpClient,
+  city: string,
+  rocYear: number
+): Promise<AggregateSalesByDistrictResult> {
+  return client.aggregateSalesByDistrict(city, rocYear);
+}
+
+/**
+ * 全城件數的 in-memory memo（design §6.3）。
+ *
+ * memo key = `${configId}|${city}|${rocYear}`：以 config/city/year 當 sourceTag，
+ * 保證不同 config（＝不同 live refresh 來源）或不同年份不會互相污染，避免對同一
+ * city/year 服務到過時的表。只快取「成功」結果；失敗（null）不快取，以便下次重試。
+ */
+const districtCountsMemo = new Map<string, Record<string, number>>();
+
+/** 測試用：清空 memo（避免跨測試互相干擾）。 */
+export function clearDistrictCountsMemo(): void {
+  districtCountsMemo.clear();
+}
+
+/**
+ * 取得全城各區「成交件數」map（district → transaction_count），供流動性排名使用。
+ *
+ * Graceful degradation（design §6.3）：任何失敗（網路、MCP 錯誤）一律回傳 null，
+ * 不丟錯——下游 resolver 會退回靜態快取或整合前行為，MCP 緩慢／不可用成為 non-event。
+ * 成功結果以 (configId, city, rocYear) 為 key memoize，避免每次 keystroke 重新計算。
+ */
+export async function fetchDistrictCounts(
+  configId: string,
+  city: string,
+  rocYear: number
+): Promise<Record<string, number> | null> {
+  const memoKey = `${configId}|${city}|${rocYear}`;
+  const cached = districtCountsMemo.get(memoKey);
+  if (cached) return cached;
+
+  try {
+    const client = new McpClient(configId);
+    const result = await client.aggregateSalesByDistrict(city, rocYear);
+    const counts: Record<string, number> = {};
+    for (const agg of result.aggregations ?? []) {
+      counts[agg.district] = agg.transaction_count;
+    }
+    districtCountsMemo.set(memoKey, counts); // 只快取成功結果
+    return counts;
+  } catch {
+    // 失敗一律 null（graceful）——絕不讓 MCP 問題 crash 或 block UI；不快取失敗
+    return null;
   }
 }
 
