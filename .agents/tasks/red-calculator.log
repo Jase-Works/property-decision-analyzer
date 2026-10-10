@@ -1,0 +1,160 @@
+RED run (corrected fixtures): 2026-10-10T17:13:10Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+ ❯ src/utils/calculator.test.ts (45 tests | 11 failed) 9ms
+   ❯ LIQUIDITY #4 — 5% 折價端對端（§2.4） (6)
+     × sell-now total(5y) ≈ -62.09777717187502 2ms
+     × hold total ≈ 222.4374668525512 0ms
+     × deltas：sell-now ≈ -61.19770092187508、hold ≈ -43.994451119685095 0ms
+     × CGT 級距：sell-now holdingYears 0 → gain<=0 ⇒ tax 0；hold 5 年 → gain>0、20% rate 咬到 0ms
+     × telemetry：appliedLiquidityDiscountPct=5、grossSellingPriceBeforeDiscount 記錄折價前毛價 0ms
+   ❯ LIQUIDITY #5 — card = chart = break-even 統一（折價 ON，§8.1 #5） (3)
+     × 折價使現在出售報酬下降 → 建議/數字實際移動（非 no-op） 0ms
+   ❯ D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence (7)
+     × user 2300（無折價）→ sell-now total(5y) ≈ 843.615、hold total ≈ 1410.288 3ms
+     × user 覆寫在 sell-now 照用為今天售價（estimatedSellingPrice=2300、45% CGT 咬到） 0ms
+     × user 覆寫在 hold 成長（futPrice = 2300×1.03^5 ≈ 2666.330） 0ms
+     × user 覆寫優先於 marketData（兩者皆有 → 用 user） 0ms
+     × user 覆寫 + 折價組合：先 user price，再乘 discountFactor（2300×0.95=2185） 0ms
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 11 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/calculator.test.ts > LIQUIDITY #4 — 5% 折價端對端（§2.4） > sell-now total(5y) ≈ -62.09777717187502
+AssertionError: expected -0.9000762499999411 to be close to -62.09777717187502, received difference is 61.19770092187508, but expected 0.005
+ ❯ src/utils/calculator.test.ts:624:27
+    622|   it('sell-now total(5y) ≈ -62.09777717187502', () => {
+    623|     const r = calculateSellNow(canonicalProperty, oracleFinancial, sce…
+    624|     expect(r.totalReturn).toBeCloseTo(-62.09777717187502, 2)
+       |                           ^
+    625|   })
+    626|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > LIQUIDITY #4 — 5% 折價端對端（§2.4） > hold total ≈ 222.4374668525512
+AssertionError: expected 266.4319179722363 to be close to 222.4374668525512, received difference is 43.994451119685095, but expected 0.005
+ ❯ src/utils/calculator.test.ts:629:27
+    627|   it('hold total ≈ 222.4374668525512', () => {
+    628|     const r = calculateHoldAndRent(canonicalProperty, oracleFinancial,…
+    629|     expect(r.totalReturn).toBeCloseTo(222.4374668525512, 2)
+       |                           ^
+    630|   })
+    631|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > LIQUIDITY #4 — 5% 折價端對端（§2.4） > deltas：sell-now ≈ -61.19770092187508、hold ≈ -43.994451119685095
+AssertionError: expected +0 to be close to -61.19770092187508, received difference is 61.19770092187508, but expected 0.005
+ ❯ src/utils/calculator.test.ts:637:57
+    635|     const sellDisc = calculateSellNow(canonicalProperty, oracleFinanci…
+    636|     const holdDisc = calculateHoldAndRent(canonicalProperty, oracleFin…
+    637|     expect(sellDisc.totalReturn - sellBase.totalReturn).toBeCloseTo(-6…
+       |                                                         ^
+    638|     expect(holdDisc.totalReturn - holdBase.totalReturn).toBeCloseTo(-4…
+    639|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > LIQUIDITY #4 — 5% 折價端對端（§2.4） > CGT 級距：sell-now holdingYears 0 → gain<=0 ⇒ tax 0；hold 5 年 → gain>0、20% rate 咬到
+AssertionError: expected 31.854814860000033 to be close to 20.262, received difference is 11.592814860000033, but expected 0.005
+ ❯ src/utils/calculator.test.ts:647:44
+    645|     const holdDisc = calculateHoldAndRent(canonicalProperty, oracleFin…
+    646|     // futPrice = 1159.274×0.95 = 1101.310；futCgt = (1101.310-1000)×0.…
+    647|     expect(holdDisc.futureCapitalGainsTax).toBeCloseTo(20.262, 2)
+       |                                            ^
+    648|   })
+    649|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > LIQUIDITY #4 — 5% 折價端對端（§2.4） > telemetry：appliedLiquidityDiscountPct=5、grossSellingPriceBeforeDiscount 記錄折價前毛價
+AssertionError: expected undefined to be close to 5, received difference is NaN, but expected 5e-11
+ ❯ src/utils/calculator.test.ts:652:50
+    650|   it('telemetry：appliedLiquidityDiscountPct=5、grossSellingPriceBeforeD…
+    651|     const sellDisc = calculateSellNow(canonicalProperty, oracleFinanci…
+    652|     expect(sellDisc.appliedLiquidityDiscountPct).toBeCloseTo(5, 10)
+       |                                                  ^
+    653|     // 折價前毛價 = 1000（basePrice，marketData null → purchasePrice）
+    654|     expect(sellDisc.grossSellingPriceBeforeDiscount).toBeCloseTo(1000,…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > LIQUIDITY #5 — card = chart = break-even 統一（折價 ON，§8.1 #5） > 折價使現在出售報酬下降 → 建議/數字實際移動（非 no-op）
+AssertionError: expected -0.9000762499999411 to be less than -0.9000762499999411
+ ❯ src/utils/calculator.test.ts:717:30
+    715|       canonicalMarketData,
+    716|     )
+    717|     expect(disc.totalReturn).toBeLessThan(base.totalReturn)
+       |                              ^
+    718|   })
+    719| })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence > user 2300（無折價）→ sell-now total(5y) ≈ 843.615、hold total ≈ 1410.288
+AssertionError: expected -0.9000762499999411 to be close to 843.615, received difference is 844.51507625, but expected 0.005
+ ❯ src/utils/calculator.test.ts:735:33
+    733|     const sellNow = calculateSellNow(canonicalProperty, oracleFinancia…
+    734|     const hold = calculateHoldAndRent(canonicalProperty, oracleFinanci…
+    735|     expect(sellNow.totalReturn).toBeCloseTo(843.615, 2)
+       |                                 ^
+    736|     expect(hold.totalReturn).toBeCloseTo(1410.288, 2)
+    737|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence > user 覆寫在 sell-now 照用為今天售價（estimatedSellingPrice=2300、45% CGT 咬到）
+AssertionError: expected 1000 to be close to 2300, received difference is 1300, but expected 5e-7
+ ❯ src/utils/calculator.test.ts:742:43
+    740|     const scenario = { ...oracleScenario, userExpectedSellingPrice: 23…
+    741|     const sellNow = calculateSellNow(canonicalProperty, oracleFinancia…
+    742|     expect(sellNow.estimatedSellingPrice).toBeCloseTo(2300, 6)
+       |                                           ^
+    743|     // capGain = 2300-1000 = 1300 > 0；holdingYears 0 → 45% → cgt = 585
+    744|     expect(sellNow.capitalGainsTax).toBeCloseTo(585, 2)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence > user 覆寫在 hold 成長（futPrice = 2300×1.03^5 ≈ 2666.330）
+AssertionError: expected 1159.2740743000002 to be close to 2666.33, received difference is 1507.0559256999998, but expected 0.005
+ ❯ src/utils/calculator.test.ts:750:37
+    748|     const scenario = { ...oracleScenario, userExpectedSellingPrice: 23…
+    749|     const hold = calculateHoldAndRent(canonicalProperty, oracleFinanci…
+    750|     expect(hold.futureSellingPrice).toBeCloseTo(2666.330, 2)
+       |                                     ^
+    751|   })
+    752|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence > user 覆寫優先於 marketData（兩者皆有 → 用 user）
+AssertionError: expected 2175 to be close to 2300, received difference is 125, but expected 5e-7
+ ❯ src/utils/calculator.test.ts:779:43
+    777|     const scenario = { ...oracleScenario, userExpectedSellingPrice: 23…
+    778|     const sellNow = calculateSellNow(canonicalProperty, oracleFinancia…
+    779|     expect(sellNow.estimatedSellingPrice).toBeCloseTo(2300, 6) // user…
+       |                                           ^
+    780|   })
+    781|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/11]⎯
+
+ FAIL  src/utils/calculator.test.ts > D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence > user 覆寫 + 折價組合：先 user price，再乘 discountFactor（2300×0.95=2185）
+AssertionError: expected undefined to be close to 2300, received difference is NaN, but expected 5e-7
+ ❯ src/utils/calculator.test.ts:785:53
+    783|     const scenario = { ...oracleScenario, userExpectedSellingPrice: 23…
+    784|     const sellNow = calculateSellNow(canonicalProperty, oracleFinancia…
+    785|     expect(sellNow.grossSellingPriceBeforeDiscount).toBeCloseTo(2300, …
+       |                                                     ^
+    786|     expect(sellNow.estimatedSellingPrice).toBeCloseTo(2185, 6) // 2300…
+    787|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/11]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  11 failed | 34 passed (45)
+   Start at  01:13:11
+   Duration  98ms (transform 54%, tests 23%, import 18%, worker 5%)
+

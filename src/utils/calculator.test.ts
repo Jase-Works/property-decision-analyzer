@@ -24,6 +24,7 @@ import type {
   FinancialData,
   ScenarioData,
   MarketData,
+  LiquidityResolved,
 } from '../types'
 
 // ===========================================
@@ -524,5 +525,264 @@ describe('FEAT-003 #6 — calculateSellNow 邊界守衛', () => {
     )
     expect(Number.isNaN(r.annualizedReturn)).toBe(true)
     expect(Number.isFinite(r.totalReturn)).toBe(true)
+  })
+})
+
+// ===========================================
+// LIQUIDITY — 流動性折價端對端 oracle（design §2.4 / §8.1 #4/#5/#8/#9）
+// ===========================================
+//
+// 全精度 oracle（design §2.4，經 node 對真實 calculator.ts 公式驗證）：
+//   baseline（無折價）：sell-now total(5y) = -0.9000762499999411
+//                       hold total        = 266.4319179722363
+//   5% 折價（gross price × 0.95）：
+//                       sell-now total(5y) = -62.09777717187502
+//                       hold total        = 222.4374668525512
+//   deltas：sell-now = -61.19770092187508、hold = -43.994451119685095
+//
+// 比對全精度值搭配 ±0.01 容差（不比對四捨五入字串）。
+
+// design §2.4 oracle 的「精確輸入」——與 canonical fixture 不同：
+//   alt(reinvest) 5%、年持有成本 2.1萬（monthlyManagementFee 1750 元/月）、
+//   priceGrowth 3%、hold 5、purchase 1000 / loan 800 @2.1%/30、rent 30k(+2%/5% vac)。
+// 這組輸入經 node 對真實 calculator.ts 公式驗證，重現 §2.4 全部全精度 oracle。
+const oracleFinancial: FinancialData = {
+  ...canonicalFinancial,
+  monthlyManagementFee: 1750, // → 21,000 元/年 = 2.1 萬/年（§2.4）
+}
+const oracleScenario: ScenarioData = {
+  ...canonicalScenario,
+  alternativeInvestmentReturn: 5, // §2.4 alt(reinvest) 5%
+}
+
+/** 建立一個「score=0 → 5% 折價」的 LiquidityResolved（design §2 band 0–5%）。 */
+function liquidity5pct(): LiquidityResolved {
+  return {
+    score: 0,
+    discountPct: 5,
+    discountFactor: 0.95,
+    transactionCount: 824,
+    cityDistrictN: 12,
+    transactionYear: 114,
+    applied: true,
+  }
+}
+
+/** 一組數值欄位是否全部有限（NaN / Infinity 皆算不有限）。 */
+function allFiniteLiq(values: Array<number | undefined>): boolean {
+  return values.every((v) => v === undefined || Number.isFinite(v))
+}
+
+describe('LIQUIDITY #regression — 折價 OFF / zeroed 完全重現整合前基準（§8.1 #8/#9）', () => {
+  it('scenario.liquidity 不存在 → sell-now/hold 等於整合前全精度基準', () => {
+    const sellNow = calculateSellNow(
+      canonicalProperty,
+      oracleFinancial,
+      oracleScenario,
+      canonicalMarketData,
+    )
+    const hold = calculateHoldAndRent(
+      canonicalProperty,
+      oracleFinancial,
+      oracleScenario,
+      canonicalMarketData,
+    )
+    expect(sellNow.totalReturn).toBeCloseTo(-0.9000762499999411, 2)
+    expect(hold.totalReturn).toBeCloseTo(266.4319179722363, 2)
+  })
+
+  it('discountFactor=1（applied=false）→ 與基準完全相同', () => {
+    const noDiscount: LiquidityResolved = {
+      score: 1,
+      discountPct: 0,
+      discountFactor: 1,
+      transactionCount: 2387,
+      cityDistrictN: 12,
+      transactionYear: 114,
+      applied: false,
+    }
+    const scenario = { ...oracleScenario, liquidity: noDiscount }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    const hold = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellNow.totalReturn).toBeCloseTo(-0.9000762499999411, 6)
+    expect(hold.totalReturn).toBeCloseTo(266.4319179722363, 6)
+  })
+
+  it('enabled=false 等效（discountFactor=1）→ 與基準完全相同', () => {
+    const off: LiquidityResolved = { ...liquidity5pct(), discountPct: 0, discountFactor: 1, applied: false }
+    const scenario = { ...oracleScenario, liquidity: off }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellNow.totalReturn).toBeCloseTo(-0.9000762499999411, 6)
+  })
+})
+
+describe('LIQUIDITY #4 — 5% 折價端對端（§2.4）', () => {
+  const scenario = { ...oracleScenario, liquidity: liquidity5pct() }
+
+  it('sell-now total(5y) ≈ -62.09777717187502', () => {
+    const r = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(r.totalReturn).toBeCloseTo(-62.09777717187502, 2)
+  })
+
+  it('hold total ≈ 222.4374668525512', () => {
+    const r = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(r.totalReturn).toBeCloseTo(222.4374668525512, 2)
+  })
+
+  it('deltas：sell-now ≈ -61.19770092187508、hold ≈ -43.994451119685095', () => {
+    const sellBase = calculateSellNow(canonicalProperty, oracleFinancial, oracleScenario, canonicalMarketData)
+    const holdBase = calculateHoldAndRent(canonicalProperty, oracleFinancial, oracleScenario, canonicalMarketData)
+    const sellDisc = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    const holdDisc = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellDisc.totalReturn - sellBase.totalReturn).toBeCloseTo(-61.19770092187508, 2)
+    expect(holdDisc.totalReturn - holdBase.totalReturn).toBeCloseTo(-43.994451119685095, 2)
+  })
+
+  it('CGT 級距：sell-now holdingYears 0 → gain<=0 ⇒ tax 0；hold 5 年 → gain>0、20% rate 咬到', () => {
+    const sellDisc = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    // 折價後售價 950 < 購入 1000 → capitalGain<0 → 稅 0
+    expect(sellDisc.capitalGainsTax).toBeCloseTo(0, 10)
+    const holdDisc = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    // futPrice = 1159.274×0.95 = 1101.310；futCgt = (1101.310-1000)×0.20 = 20.262
+    expect(holdDisc.futureCapitalGainsTax).toBeCloseTo(20.262, 2)
+  })
+
+  it('telemetry：appliedLiquidityDiscountPct=5、grossSellingPriceBeforeDiscount 記錄折價前毛價', () => {
+    const sellDisc = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellDisc.appliedLiquidityDiscountPct).toBeCloseTo(5, 10)
+    // 折價前毛價 = 1000（basePrice，marketData null → purchasePrice）
+    expect(sellDisc.grossSellingPriceBeforeDiscount).toBeCloseTo(1000, 6)
+    // 折價後 estimatedSellingPrice = 950
+    expect(sellDisc.estimatedSellingPrice).toBeCloseTo(950, 6)
+    const holdDisc = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(holdDisc.appliedLiquidityDiscountPct).toBeCloseTo(5, 10)
+    // 折價前未來毛價 = 1159.274；折價後 futureSellingPrice = 1101.310
+    expect(holdDisc.grossSellingPriceBeforeDiscount).toBeCloseTo(1159.274, 2)
+    expect(holdDisc.futureSellingPrice).toBeCloseTo(1101.310, 2)
+  })
+
+  it('無 NaN/Infinity 洩漏（折價 ON）', () => {
+    const r = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    const h = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(
+      allFiniteLiq([
+        r.estimatedSellingPrice, r.transactionCosts, r.remainingLoan, r.capitalGainsTax,
+        r.netProceeds, r.initialInvestment, r.pureProfit, r.reinvestmentReturn, r.totalReturn,
+        r.appliedLiquidityDiscountPct, r.grossSellingPriceBeforeDiscount,
+        h.totalRentalIncome, h.totalHoldingCosts, h.totalMortgagePayments, h.totalInterestPaid,
+        h.principalRepaid, h.remainingLoan, h.futureSellingPrice, h.futureTransactionCosts,
+        h.futureCapitalGainsTax, h.totalReturn, h.appliedLiquidityDiscountPct, h.grossSellingPriceBeforeDiscount,
+      ]),
+    ).toBe(true)
+  })
+})
+
+describe('LIQUIDITY #5 — card = chart = break-even 統一（折價 ON，§8.1 #5）', () => {
+  it('一數四處：calculateSellNow.totalReturn === sellNowTrajectory === projection === break-even 使用值', () => {
+    const year = 5
+    const alt = oracleScenario.alternativeInvestmentReturn
+    const liq = liquidity5pct()
+    const scenarioAtN = { ...oracleScenario, holdingPeriodYears: year, liquidity: liq }
+
+    const card = calculateSellNow(canonicalProperty, oracleFinancial, scenarioAtN, canonicalMarketData)
+    const base0 = calculateSellNow(
+      canonicalProperty,
+      oracleFinancial,
+      { ...oracleScenario, holdingPeriodYears: 0, liquidity: liq },
+      canonicalMarketData,
+    )
+    const helperLine = sellNowTrajectory(base0, year, alt)
+    const projections = generateYearlyProjections(canonicalProperty, oracleFinancial, scenarioAtN, canonicalMarketData)
+    const projAtN = projections.find((p) => p.year === year)!.sellNowCumulative
+
+    expect(card.totalReturn).toBeCloseTo(helperLine, 6)
+    expect(projAtN).toBeCloseTo(helperLine, 6)
+    expect(card.totalReturn).toBeCloseTo(projAtN, 6)
+  })
+
+  it('break-even 在折價 ON 下仍回傳整數年或 null，不丟錯', () => {
+    const scenario = { ...oracleScenario, liquidity: liquidity5pct() }
+    const be = calculateBreakEvenYears(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(be === null || (Number.isInteger(be) && be >= 1 && be <= 30)).toBe(true)
+  })
+
+  it('折價使現在出售報酬下降 → 建議/數字實際移動（非 no-op）', () => {
+    const base = calculateSellNow(canonicalProperty, oracleFinancial, oracleScenario, canonicalMarketData)
+    const disc = calculateSellNow(
+      canonicalProperty,
+      oracleFinancial,
+      { ...oracleScenario, liquidity: liquidity5pct() },
+      canonicalMarketData,
+    )
+    expect(disc.totalReturn).toBeLessThan(base.totalReturn)
+  })
+})
+
+// ===========================================
+// D-USERPRICE — 使用者預估售價（current-price override；design §5.5 / §8.1 #7）
+// ===========================================
+//
+// 全精度 oracle（design §5.5，user 2300萬 current-price override、無折價）：
+//   sell-now total(5y) = 843.615、hold total = 1410.288（±0.01）
+// 證明：使用者數字在 sell-now 照用（今天）、在 hold 成長——單一 current-price
+// basis，無 sell-now/hold 分裂、無雙重成長。
+
+describe('D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence', () => {
+  it('user 2300（無折價）→ sell-now total(5y) ≈ 843.615、hold total ≈ 1410.288', () => {
+    const scenario = { ...oracleScenario, userExpectedSellingPrice: 2300 }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    const hold = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellNow.totalReturn).toBeCloseTo(843.615, 2)
+    expect(hold.totalReturn).toBeCloseTo(1410.288, 2)
+  })
+
+  it('user 覆寫在 sell-now 照用為今天售價（estimatedSellingPrice=2300、45% CGT 咬到）', () => {
+    const scenario = { ...oracleScenario, userExpectedSellingPrice: 2300 }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellNow.estimatedSellingPrice).toBeCloseTo(2300, 6)
+    // capGain = 2300-1000 = 1300 > 0；holdingYears 0 → 45% → cgt = 585
+    expect(sellNow.capitalGainsTax).toBeCloseTo(585, 2)
+  })
+
+  it('user 覆寫在 hold 成長（futPrice = 2300×1.03^5 ≈ 2666.330）', () => {
+    const scenario = { ...oracleScenario, userExpectedSellingPrice: 2300 }
+    const hold = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(hold.futureSellingPrice).toBeCloseTo(2666.330, 2)
+  })
+
+  it('precedence：blank + marketData（內湖區 72.5 萬/坪 × 30 坪）→ sell-now 用 2175 當今日售價', () => {
+    const marketData: MarketData = {
+      city: '台北市', district: '內湖區', averagePrice: 72.5, priceYoYChange: 2.5,
+      averageRent: 25000, transactionVolume: 2387, grossYield: 2.1,
+      lastUpdated: '2026-10-05T00:00:00.000Z', dataSource: 'test',
+    }
+    const scenario = { ...oracleScenario } // 無 userExpectedSellingPrice
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, marketData)
+    // basePrice = averagePrice × area = 72.5 × 30 = 2175（既有 mcp 路徑）
+    expect(sellNow.estimatedSellingPrice).toBeCloseTo(2175, 6)
+  })
+
+  it('precedence：blank + 無 marketData → 成長率公式路徑（basePrice=purchasePrice），結果==基準', () => {
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, oracleScenario, canonicalMarketData)
+    expect(sellNow.estimatedSellingPrice).toBeCloseTo(1000, 6) // purchasePrice
+    expect(sellNow.totalReturn).toBeCloseTo(-0.9000762499999411, 6)
+  })
+
+  it('user 覆寫優先於 marketData（兩者皆有 → 用 user）', () => {
+    const marketData: MarketData = {
+      city: '台北市', district: '內湖區', averagePrice: 72.5, priceYoYChange: 2.5,
+      averageRent: 25000, transactionVolume: 2387, grossYield: 2.1,
+      lastUpdated: '2026-10-05T00:00:00.000Z', dataSource: 'test',
+    }
+    const scenario = { ...oracleScenario, userExpectedSellingPrice: 2300 }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, marketData)
+    expect(sellNow.estimatedSellingPrice).toBeCloseTo(2300, 6) // user 覆寫 2175
+  })
+
+  it('user 覆寫 + 折價組合：先 user price，再乘 discountFactor（2300×0.95=2185）', () => {
+    const scenario = { ...oracleScenario, userExpectedSellingPrice: 2300, liquidity: liquidity5pct() }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellNow.grossSellingPriceBeforeDiscount).toBeCloseTo(2300, 6)
+    expect(sellNow.estimatedSellingPrice).toBeCloseTo(2185, 6) // 2300 × 0.95
   })
 })

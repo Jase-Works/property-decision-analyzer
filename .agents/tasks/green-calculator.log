@@ -1,0 +1,10 @@
+GREEN run: 2026-10-10T17:14:17Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+
+ Test Files  1 passed (1)
+      Tests  45 passed (45)
+   Start at  01:14:17
+   Duration  86ms (transform 65%, import 20%, tests 10%, worker 4%)
+

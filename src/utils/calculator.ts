@@ -13,6 +13,7 @@ import type {
   HoldAndRentResult,
   YearlyProjection,
 } from '../types';
+import { resolveExpectedSellingPrice } from './liquidity';
 
 // ===========================================
 // 常數設定
@@ -248,12 +249,24 @@ export function calculateSellNow(
   scenario: ScenarioData,
   marketData: MarketData | null
 ): SellNowResult {
-  // 預估售價 = 當前市價（使用市場均價或購入價）
-  // 「現在出售」= 今天賣，預估售價為當前市價，不套用成長率
-  const basePrice = (marketData && marketData.averagePrice > 0)
-    ? marketData.averagePrice * property.area
-    : property.purchasePrice;
-  const estimatedSellingPrice = basePrice;
+  // 預估「目前售價」= current-price basis（design §5.1 precedence：user > mcp > growth）。
+  // 「現在出售」= 今天賣，照用這個當前市價、不套用成長率。
+  //   - source 'user'：使用者輸入覆寫
+  //   - source 'mcp' ：區域均價（averagePrice × area），＝既有 basePrice 行為
+  //   - source 'growth'：無市場/使用者資料 → 退回 purchasePrice（＝整合前行為）
+  const resolved = resolveExpectedSellingPrice(
+    scenario.userExpectedSellingPrice,
+    marketData,
+    property
+  );
+  const grossSellingPrice = resolved.price !== null
+    ? resolved.price
+    : property.purchasePrice; // growth fallback：沿用整合前的 basePrice（purchasePrice）
+
+  // 流動性折價（design §2.3）：套用在「毛售價」上，於交易成本與稅之前。
+  // 未提供 liquidity 時 discountFactor=1 → 完全等於整合前行為。
+  const discountFactor = scenario.liquidity?.discountFactor ?? 1;
+  const estimatedSellingPrice = grossSellingPrice * discountFactor;
   
   // 交易成本
   const transactionCosts = calculateTransactionCosts(estimatedSellingPrice);
@@ -287,6 +300,9 @@ export function calculateSellNow(
   // 再投資報酬 + 總報酬：透過共用的 sellNowTrajectory 計算，
   // 在設定的持有期末（scenario.holdingPeriodYears）用 alternativeInvestmentReturn 複利。
   // 先組一個 partial result 餵給 helper（它只讀 pureProfit / netProceeds）。
+  // 流動性折價 telemetry（誠實顯示用）：折價前毛價 + 實際套用的折價 %
+  const appliedLiquidityDiscountPct = scenario.liquidity?.discountPct ?? 0;
+
   const partial: SellNowResult = {
     estimatedSellingPrice,
     transactionCosts,
@@ -298,6 +314,8 @@ export function calculateSellNow(
     reinvestmentReturn: 0,
     totalReturn: pureProfit,
     annualizedReturn: 0,
+    appliedLiquidityDiscountPct,
+    grossSellingPriceBeforeDiscount: grossSellingPrice,
   };
   const totalReturn = sellNowTrajectory(
     partial,
@@ -326,6 +344,8 @@ export function calculateSellNow(
     reinvestmentReturn,
     totalReturn,
     annualizedReturn,
+    appliedLiquidityDiscountPct,
+    grossSellingPriceBeforeDiscount: grossSellingPrice,
   };
 }
 
@@ -377,14 +397,25 @@ export function calculateHoldAndRent(
   );
   const principalRepaid = remainingNow - remainingFuture;
   
-  // 未來售價（考慮房價年增率）
-  let currentPrice: number;
-  if (marketData && marketData.averagePrice > 0) {
-    currentPrice = marketData.averagePrice * property.area;
-  } else {
-    currentPrice = property.purchasePrice;
-  }
-  const futureSellingPrice = currentPrice * Math.pow(1 + scenario.priceGrowthRate / 100, years);
+  // 未來售價：先解析「目前售價」basis（design §5.1 precedence：user > mcp > growth），
+  // 再以房價年增率成長到持有期末（§5.5：成長只套用一次、依情境套用）。
+  //   - source 'user'/'mcp'：以解析出的當前售價為基準成長
+  //   - source 'growth'   ：退回 purchasePrice × 成長率（＝整合前行為）
+  const resolved = resolveExpectedSellingPrice(
+    scenario.userExpectedSellingPrice,
+    marketData,
+    property
+  );
+  const currentPrice = resolved.price !== null ? resolved.price : property.purchasePrice;
+  // 成長後的「毛」未來售價（折價前）
+  const grossFutureSellingPrice =
+    currentPrice * Math.pow(1 + scenario.priceGrowthRate / 100, years);
+
+  // 流動性折價（design §2.3/§5.5）：套用在成長後的未來毛售價上，於成本與稅之前。
+  // 未提供 liquidity 時 discountFactor=1 → 完全等於整合前行為。
+  const discountFactor = scenario.liquidity?.discountFactor ?? 1;
+  const appliedLiquidityDiscountPct = scenario.liquidity?.discountPct ?? 0;
+  const futureSellingPrice = grossFutureSellingPrice * discountFactor;
   
   // 未來交易成本
   const futureTransactionCosts = calculateTransactionCosts(futureSellingPrice);
@@ -430,6 +461,8 @@ export function calculateHoldAndRent(
     futureCapitalGainsTax,
     totalReturn,
     annualizedReturn,
+    appliedLiquidityDiscountPct,
+    grossSellingPriceBeforeDiscount: grossFutureSellingPrice,
   };
 }
 
