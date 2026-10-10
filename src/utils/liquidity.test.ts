@@ -1,0 +1,301 @@
+/**
+ * liquidity.ts 單元測試 (Vitest) — Market Liquidity & User-Price Parameters
+ *
+ * Oracle 來源：.agents/tasks/design.md §1.5（流動性分數）、§2.1–§2.2（折價映射）、
+ * §4.1/§4.3（CI 寬度乘數）、§5.1–§5.4（預估售價 resolver）。
+ *
+ * TDD：本檔先 RED（liquidity.ts 尚未實作），再實作到 GREEN。
+ * 所有數值斷言比對 full-precision 值搭配容差（±1e-4 或 ±0.01），不比對四捨五入字串。
+ */
+
+import { describe, it, expect } from 'vitest'
+import marketDataCache from '../data/market-data-cache.json'
+import {
+  LIQUIDITY_DISCOUNT,
+  CI_WIDTH,
+  rocToTransactionYearRange,
+  computeLiquidityScore,
+  discountPctFromScore,
+  resolveLiquidity,
+  ciWidthMultiplier,
+  resolveExpectedSellingPrice,
+} from './liquidity'
+import type { LiquiditySettings, MarketData, PropertyData } from '../types'
+
+// 從真實快取取出台北市各區成交件數（design §1.5 的 oracle 來源）
+const taipeiDistricts = (marketDataCache as {
+  cities: Record<string, { districts: Record<string, { transactionCount: number; pricePerPing: number }> }>
+}).cities['台北市'].districts
+const taipeiCounts = Object.values(taipeiDistricts).map((d) => d.transactionCount)
+const CACHE_TRANSACTION_YEAR = (marketDataCache as { transactionYear: number }).transactionYear // 114
+
+// ===========================================
+// 具名常數（single source of truth；不得是魔術數字）
+// ===========================================
+
+describe('named constants', () => {
+  it('LIQUIDITY_DISCOUNT 預設 band 為 0%–5%、可調範圍 0–10%、預設開啟', () => {
+    expect(LIQUIDITY_DISCOUNT.enabledDefault).toBe(true)
+    expect(LIQUIDITY_DISCOUNT.maxDiscountPctDefault).toBe(5)
+    expect(LIQUIDITY_DISCOUNT.minDiscountPct).toBe(0)
+    expect(LIQUIDITY_DISCOUNT.maxDiscountRange).toEqual({ min: 0, max: 10 })
+  })
+
+  it('CI_WIDTH：referenceCount 500、乘數界 0.5–2.0', () => {
+    expect(CI_WIDTH.referenceCount).toBe(500)
+    expect(CI_WIDTH.minMultiplier).toBe(0.5)
+    expect(CI_WIDTH.maxMultiplier).toBe(2.0)
+  })
+})
+
+// ===========================================
+// rocToTransactionYearRange（具名 helper：counts 永遠用 transaction_year_range）
+// ===========================================
+
+describe('rocToTransactionYearRange', () => {
+  it('回傳 { min: rocYear, max: rocYear }', () => {
+    expect(rocToTransactionYearRange(114)).toEqual({ min: 114, max: 114 })
+    expect(rocToTransactionYearRange(115)).toEqual({ min: 115, max: 115 })
+  })
+})
+
+// ===========================================
+// 流動性分數 oracle（design §1.5；台北市 year 114，N=12）
+// ===========================================
+
+describe('computeLiquidityScore — 台北市 oracle（§1.5）', () => {
+  const expected: Array<[string, number, number]> = [
+    ['大同區', 824, 0.0],
+    ['南港區', 890, 0.0909],
+    ['中正區', 971, 0.1818],
+    ['萬華區', 1203, 0.2727],
+    ['松山區', 1330, 0.3636],
+    ['信義區', 1534, 0.4545],
+    ['士林區', 1665, 0.5455],
+    ['北投區', 1691, 0.6364],
+    ['文山區', 1699, 0.7273],
+    ['中山區', 2158, 0.8182],
+    ['大安區', 2191, 0.9091],
+    ['內湖區', 2387, 1.0],
+  ]
+
+  for (const [district, count, score] of expected) {
+    it(`${district}（count=${count}）→ score ≈ ${score}`, () => {
+      // 驗證 fixture 真的來自快取
+      expect(taipeiDistricts[district].transactionCount).toBe(count)
+      expect(computeLiquidityScore(count, taipeiCounts)).toBeCloseTo(score, 4)
+    })
+  }
+})
+
+// ===========================================
+// 邊界案例（design §1.3 / §8.1 #2）
+// ===========================================
+
+describe('computeLiquidityScore — 邊界案例', () => {
+  it('N<=1（singleton，選定區有件數）→ 1.0（無法排名 → 不折價）', () => {
+    expect(computeLiquidityScore(500, [500])).toBe(1.0)
+  })
+
+  it('選定區無件數（null）即使集合非空 → null（district-missing 優先，不猜測）', () => {
+    // design §1.3：選定區不在集合 → null（永不 fabricate illiquidity）。
+    // 此規則優先於 N<=1 的 fail-toward-no-penalty（後者僅適用於選定區「有」件數時）。
+    expect(computeLiquidityScore(null, [])).toBeNull()
+  })
+
+  it('uniform（所有區件數相同，max===min）→ 1.0（no-signal，不折價）', () => {
+    expect(computeLiquidityScore(1000, [1000, 1000, 1000, 1000])).toBe(1.0)
+  })
+
+  it('選定區不在集合（selectedCount=null）→ null（不猜測）', () => {
+    expect(computeLiquidityScore(null, [800, 1000, 1200])).toBeNull()
+  })
+
+  it('count=0 但其他區有資料 → 正常排名（score 0.0 → 最大折價）', () => {
+    expect(computeLiquidityScore(0, [0, 100, 200, 300])).toBeCloseTo(0.0, 10)
+  })
+
+  it('確定性：與輸入順序無關', () => {
+    const a = computeLiquidityScore(1534, taipeiCounts)
+    const shuffled = [...taipeiCounts].reverse()
+    const b = computeLiquidityScore(1534, shuffled)
+    expect(a).toBeCloseTo(b!, 10)
+  })
+})
+
+// ===========================================
+// 折價映射（design §2.2 / §8.1 #3）
+// ===========================================
+
+describe('discountPctFromScore — 映射', () => {
+  const settings: LiquiditySettings = { enabled: true, maxDiscountPct: 5 }
+
+  it('score 0 → maxDiscountPct（5）', () => {
+    const r = discountPctFromScore(0, settings)
+    expect(r.discountPct).toBeCloseTo(5, 10)
+    expect(r.discountFactor).toBeCloseTo(0.95, 10)
+  })
+
+  it('score 1 → 0', () => {
+    const r = discountPctFromScore(1, settings)
+    expect(r.discountPct).toBeCloseTo(0, 10)
+    expect(r.discountFactor).toBeCloseTo(1, 10)
+  })
+
+  it('score 0.5 → maxDiscountPct·0.5（2.5）', () => {
+    expect(discountPctFromScore(0.5, settings).discountPct).toBeCloseTo(2.5, 10)
+  })
+
+  it('enabled=false → 0', () => {
+    const r = discountPctFromScore(0, { enabled: false, maxDiscountPct: 5 })
+    expect(r.discountPct).toBe(0)
+    expect(r.discountFactor).toBe(1)
+  })
+
+  it('score null → 0', () => {
+    const r = discountPctFromScore(null, settings)
+    expect(r.discountPct).toBe(0)
+    expect(r.discountFactor).toBe(1)
+  })
+
+  it('maxDiscountPct=0（等同關閉）→ 任何 score 都 0', () => {
+    expect(discountPctFromScore(0, { enabled: true, maxDiscountPct: 0 }).discountPct).toBe(0)
+  })
+})
+
+// ===========================================
+// resolveLiquidity（從快取讀全城排名；design §1、§2）
+// ===========================================
+
+describe('resolveLiquidity — 從快取解析', () => {
+  const settings: LiquiditySettings = { enabled: true, maxDiscountPct: 5 }
+
+  it('台北市 大同區（最低流動性）→ score 0 → discountPct 5、applied true', () => {
+    const r = resolveLiquidity(settings, '台北市', '大同區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.score).toBeCloseTo(0, 4)
+    expect(r.discountPct).toBeCloseTo(5, 10)
+    expect(r.discountFactor).toBeCloseTo(0.95, 10)
+    expect(r.transactionCount).toBe(824)
+    expect(r.cityDistrictN).toBe(12)
+    expect(r.transactionYear).toBe(114)
+    expect(r.applied).toBe(true)
+  })
+
+  it('台北市 內湖區（最高流動性）→ score 1 → discountPct 0、applied false', () => {
+    const r = resolveLiquidity(settings, '台北市', '內湖區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.score).toBeCloseTo(1, 4)
+    expect(r.discountPct).toBeCloseTo(0, 10)
+    expect(r.applied).toBe(false)
+  })
+
+  it('台/臺 正規化：臺北市 == 台北市', () => {
+    const r = resolveLiquidity(settings, '臺北市', '大安區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.score).toBeCloseTo(0.9091, 4)
+    expect(r.transactionCount).toBe(2191)
+  })
+
+  it('城市不在快取 → score null、discountPct 0、applied false（graceful）', () => {
+    const r = resolveLiquidity(settings, '不存在市', '某區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.score).toBeNull()
+    expect(r.discountPct).toBe(0)
+    expect(r.discountFactor).toBe(1)
+    expect(r.applied).toBe(false)
+  })
+
+  it('區不在快取 → score null、discountPct 0、transactionCount null', () => {
+    const r = resolveLiquidity(settings, '台北市', '不存在區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.score).toBeNull()
+    expect(r.discountPct).toBe(0)
+    expect(r.transactionCount).toBeNull()
+    expect(r.applied).toBe(false)
+  })
+
+  it('enabled=false → discountPct 0、applied false（即使 score 可算出）', () => {
+    const r = resolveLiquidity({ enabled: false, maxDiscountPct: 5 }, '台北市', '大同區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.score).toBeCloseTo(0, 4) // 分數照算（供顯示）
+    expect(r.discountPct).toBe(0)
+    expect(r.applied).toBe(false)
+  })
+})
+
+// ===========================================
+// CI 寬度乘數 oracle（design §4.3 / §8.1 #6）
+// ===========================================
+
+describe('ciWidthMultiplier — oracle（§4.3）', () => {
+  const pairs: Array<[number, number]> = [
+    [50, 2.0],
+    [100, 2.0],
+    [500, 1.0],
+    [890, 0.7495],
+    [2387, 0.5],
+    [5000, 0.5],
+  ]
+  for (const [count, mult] of pairs) {
+    it(`count=${count} → multiplier ≈ ${mult}`, () => {
+      expect(ciWidthMultiplier(count)).toBeCloseTo(mult, 4)
+    })
+  }
+
+  it('null / 0 / 負數 → 1（不改變寬度）', () => {
+    expect(ciWidthMultiplier(null)).toBe(1)
+    expect(ciWidthMultiplier(0)).toBe(1)
+    expect(ciWidthMultiplier(-10)).toBe(1)
+  })
+})
+
+// ===========================================
+// 預估售價 resolver（design §5.1/§5.2/§5.4 / §8.1 #7 非引擎部分）
+// ===========================================
+
+describe('resolveExpectedSellingPrice — precedence（§5.1）', () => {
+  const property: PropertyData = {
+    propertyType: 'existing',
+    city: '台北市',
+    district: '內湖區',
+    area: 30,
+    purchasePrice: 1000,
+    purchaseDate: '2020-01-01',
+  }
+  // 內湖區 pricePerPing 72.5 → averagePrice = 72.5（萬/坪，已是單價）
+  const marketData: MarketData = {
+    city: '台北市',
+    district: '內湖區',
+    averagePrice: 72.5,
+    priceYoYChange: 2.5,
+    averageRent: 25000,
+    transactionVolume: 2387,
+    grossYield: 2.1,
+    lastUpdated: '2026-10-05T00:00:00.000Z',
+    dataSource: 'test',
+  }
+
+  it('使用者輸入 2300 → { price:2300, source:user }（覆寫一切）', () => {
+    const r = resolveExpectedSellingPrice(2300, marketData, property)
+    expect(r.price).toBe(2300)
+    expect(r.source).toBe('user')
+  })
+
+  it('留空 + 內湖區快取（area 30, pricePerPing 72.5）→ { price:2175, source:mcp }', () => {
+    const r = resolveExpectedSellingPrice(undefined, marketData, property)
+    expect(r.price).toBeCloseTo(2175, 6) // 72.5 × 30
+    expect(r.source).toBe('mcp')
+  })
+
+  it('留空 + 無市場資料 → { price:null, source:growth }', () => {
+    const r = resolveExpectedSellingPrice(undefined, null, property)
+    expect(r.price).toBeNull()
+    expect(r.source).toBe('growth')
+  })
+
+  it('留空 + averagePrice<=0 → { price:null, source:growth }', () => {
+    const r = resolveExpectedSellingPrice(undefined, { ...marketData, averagePrice: 0 }, property)
+    expect(r.price).toBeNull()
+    expect(r.source).toBe('growth')
+  })
+
+  it('使用者輸入 <=0 視為未輸入 → 回退 MCP', () => {
+    const r = resolveExpectedSellingPrice(0, marketData, property)
+    expect(r.source).toBe('mcp')
+  })
+})

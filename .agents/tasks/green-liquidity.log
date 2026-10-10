@@ -1,0 +1,45 @@
+GREEN run: 2026-10-10T17:06:08Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+ ❯ src/utils/liquidity.test.ts (45 tests | 1 failed) 5ms
+   ❯ computeLiquidityScore — 邊界案例 (6)
+     × N=0（空集合）→ 1.0 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/liquidity.test.ts > computeLiquidityScore — 邊界案例 > N=0（空集合）→ 1.0
+AssertionError: expected null to be 1 // Object.is equality
+
+- Expected:
+1
+
++ Received:
+null
+
+ ❯ src/utils/liquidity.test.ts:101:45
+     99|
+    100|   it('N=0（空集合）→ 1.0', () => {
+    101|     expect(computeLiquidityScore(null, [])).toBe(1.0)
+       |                                             ^
+    102|   })
+    103|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 44 passed (45)
+   Start at  01:06:08
+   Duration  90ms (transform 63%, import 19%, tests 13%, worker 5%)
+
+GREEN run (fixed): 2026-10-10T17:06:32Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+
+ Test Files  1 passed (1)
+      Tests  45 passed (45)
+   Start at  01:06:32
+   Duration  87ms (transform 67%, import 20%, tests 8%, worker 5%)
+

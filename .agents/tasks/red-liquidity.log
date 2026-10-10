@@ -1,0 +1,26 @@
+RED run: 2026-10-10T17:05:03Z
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params
+
+ ❯ src/utils/liquidity.test.ts (0 test)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/liquidity.test.ts [ src/utils/liquidity.test.ts ]
+Error: Cannot find module './liquidity' imported from /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/market-liquidity-params/src/utils/liquidity.test.ts
+ ❯ src/utils/liquidity.test.ts:13:1
+     11| import { describe, it, expect } from 'vitest'
+     12| import marketDataCache from '../data/market-data-cache.json'
+     13| import {
+       | ^
+     14|   LIQUIDITY_DISCOUNT,
+     15|   CI_WIDTH,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  01:05:04
+   Duration  78ms (worker 96%, environment 4%)
+

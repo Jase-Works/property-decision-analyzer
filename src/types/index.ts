@@ -55,7 +55,48 @@ export interface ScenarioData {
   rentGrowthRate: number;            // 租金年增率（%）
   inflationRate: number;             // 通膨率（%）
   alternativeInvestmentReturn: number; // 替代投資報酬率（%）
+  /**
+   * 流動性折價解析結果（可選）。由 marketData + LiquiditySettings 透過
+   * resolveLiquidity 解出，threaded 進計算引擎。未提供時引擎以 discountFactor=1
+   * 運作（＝整合前行為），確保既有測試與行為不變。見 design §3。
+   */
+  liquidity?: LiquidityResolved;
+  /**
+   * 使用者輸入的「預估目前售價」（萬元，可選）。這是一個「今天的售價」基準
+   * （current-price basis，見 design §5.1）：現在出售照用、持有情境會成長。
+   * 未提供（undefined / <=0）時，引擎依 §5.1 precedence（MCP → 成長率公式）回退。
+   */
+  userExpectedSellingPrice?: number;
 }
+
+// ===========================================
+// 流動性折價 / 預估售價參數（design §7.1）
+// ===========================================
+
+/** 流動性折價使用者設定（可調、可關）。 */
+export interface LiquiditySettings {
+  enabled: boolean;          // 總開關；false → 折價 0%
+  maxDiscountPct: number;    // 最低流動性時的折價上限（%）；0 → 等同關閉
+}
+
+/**
+ * 由 marketData + LiquiditySettings 解析出的、餵進計算引擎的流動性結果。
+ * 單一真實來源（single source of truth）：calculateAnalysis 解析一次後，
+ * 將同一物件 thread 進 sell-now / hold / break-even / projections，
+ * 保證四處用同一個折價值（card = chart = break-even）。
+ */
+export interface LiquidityResolved {
+  score: number | null;        // 0..1 流動性百分位，或 null（資料不足）
+  discountPct: number;         // 實際套用的折價 %（score=null → 0）
+  discountFactor: number;      // 1 - discountPct/100
+  transactionCount: number | null;   // 該區成交件數（原始，供顯示與 CI 寬度）
+  cityDistrictN: number;       // 參與排名的區數（供 UI 揭露）
+  transactionYear: number;     // ROC 年
+  applied: boolean;            // 是否真的套用了折價（enabled && score!=null && discountPct>0）
+}
+
+/** 預估售價來源：使用者輸入 / MCP 區域均價推估 / 成長率公式。 */
+export type ExpectedPriceSource = 'user' | 'mcp' | 'growth';
 
 // ===========================================
 // 市場資料
@@ -69,11 +110,27 @@ export interface MarketData {
   priceYoYChange: number;            // 房價年增率（%）
   averageRent: number;               // 區域平均月租金（元）
   rentYoYChange?: number;            // 租金年增率（%）
-  transactionVolume: number;         // 近期成交量（筆/月）
+  /**
+   * 成交件數（流動性指標）。
+   *
+   * ⚠️ 誠實標示（D-SEMANTICS）：此欄位承載該區的「實價登錄買賣成交件數」，
+   * 作為市場熱度／流動性 proxy，非官方「移轉棟數」、非預測。歷史上此欄位
+   * 名為 transactionVolume 並被誤標為「筆/月」（audit 確認其實收 districtData
+   * .transactionCount，為該 ROC 年度的件數）。依 design §7.1 N3 採「就地改標」：
+   * 保留單一儲存欄位、僅更新語意為「成交件數（流動性指標）」，不新增平行欄位
+   * 以免 drift。單位是「件（該年度）」，不是「筆/月」。
+   */
+  transactionVolume: number;
   volumeYoYChange?: number;          // 成交量年增率（%）
   grossYield: number;                // 毛租金報酬率（%）
   lastUpdated: string;               // 資料更新時間 (ISO string)
   dataSource: string;                // 資料來源
+  /**
+   * 流動性百分位（0..1）或 null（資料不足）。由 resolveLiquidity 計算後附上，
+   * 供 MarketDataPanel 顯示「流動性 PRx」。只讀顯示用，不參與引擎計算
+   * （引擎用的是 scenario.liquidity）。
+   */
+  liquidityScore?: number | null;
   // 路段級別資料（如有）
   streetName?: string;               // 路段名稱
   priceRange?: {                     // 價格範圍
@@ -99,6 +156,9 @@ export interface SellNowResult {
   reinvestmentReturn: number;        // 再投資報酬（萬元）
   totalReturn: number;               // 總報酬（萬元）= 純獲利 + 再投資報酬
   annualizedReturn: number;          // 年化報酬率（%）
+  // 流動性折價 telemetry（誠實顯示用；未套用時可為 undefined）
+  appliedLiquidityDiscountPct?: number;        // 實際套用的流動性折價 %（0 → 未折價）
+  grossSellingPriceBeforeDiscount?: number;    // 折價前的毛售價（萬元）
 }
 
 /** 持有出租情境結果 */
@@ -114,6 +174,9 @@ export interface HoldAndRentResult {
   futureCapitalGainsTax: number;     // 未來房地合一稅（萬元）
   totalReturn: number;               // 總報酬（萬元）
   annualizedReturn: number;          // 年化報酬率（%）
+  // 流動性折價 telemetry（誠實顯示用；未套用時可為 undefined）
+  appliedLiquidityDiscountPct?: number;        // 實際套用的流動性折價 %（0 → 未折價）
+  grossSellingPriceBeforeDiscount?: number;    // 折價前的毛（未來）售價（萬元）
 }
 
 /** 年度預測數據（用於圖表） */
