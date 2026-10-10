@@ -74,6 +74,12 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               <span className="text-gray-600">預估售價</span>
               <span className="font-medium">{formatMoney(sellNow.estimatedSellingPrice)} 萬</span>
             </div>
+            {sellNow.appliedLiquidityDiscountPct !== undefined && sellNow.appliedLiquidityDiscountPct > 0 && (
+              <div className="flex justify-between">
+                <span className="text-amber-700 text-sm">流動性折價 −{sellNow.appliedLiquidityDiscountPct.toFixed(1)}%</span>
+                <span className="text-amber-700 text-sm">（已反映於預估售價）</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-gray-600">交易成本</span>
               <span className="font-medium text-red-600">-{formatMoney(sellNow.transactionCosts)} 萬</span>
@@ -143,6 +149,12 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                 <span className="font-medium">{formatMoney(holdAndRent.futureSellingPrice)} 萬</span>
               </div>
             </div>
+            {holdAndRent.appliedLiquidityDiscountPct !== undefined && holdAndRent.appliedLiquidityDiscountPct > 0 && (
+              <div className="flex justify-between">
+                <span className="text-amber-700 text-sm">流動性折價 −{holdAndRent.appliedLiquidityDiscountPct.toFixed(1)}%</span>
+                <span className="text-amber-700 text-sm">（已反映於預估未來售價）</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-gray-600">未來交易成本</span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.futureTransactionCosts)} 萬</span>

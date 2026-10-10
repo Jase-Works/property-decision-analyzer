@@ -3,7 +3,7 @@
  * 幫助使用者分析「現在出售」vs「持有出租」哪個更划算
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Home, Calculator, Settings, Info } from 'lucide-react';
 import { PropertyForm } from './components/forms/PropertyForm';
 import { FinancialForm } from './components/forms/FinancialForm';
@@ -19,8 +19,12 @@ import type {
   FinancialData,
   ScenarioData,
   AnalysisResult,
+  LiquiditySettings,
+  LiquidityResolved,
 } from './types';
 import { calculateAnalysis } from './utils/calculator';
+import { LIQUIDITY_DISCOUNT, resolveLiquidity, resolveExpectedSellingPrice } from './utils/liquidity';
+import marketDataCache from './data/market-data-cache.json';
 
 // 預設值
 const defaultPropertyData: PropertyData = {
@@ -53,6 +57,14 @@ const defaultScenarioData: ScenarioData = {
   inflationRate: 2,
   alternativeInvestmentReturn: 5,
 };
+// 流動性折價預設設定（具名常數來源，見 utils/liquidity.ts）
+const defaultLiquiditySettings: LiquiditySettings = {
+  enabled: LIQUIDITY_DISCOUNT.enabledDefault,
+  maxDiscountPct: LIQUIDITY_DISCOUNT.maxDiscountPctDefault,
+};
+// 靜態快取（流動性排名的全城件數來源，見 design §6.1；台/臺 由 resolveLiquidity 正規化）
+const liquidityCache = marketDataCache as Parameters<typeof resolveLiquidity>[3];
+const CACHE_TRANSACTION_YEAR = (marketDataCache as { transactionYear: number }).transactionYear;
 
 function App() {
   // 狀態
@@ -60,6 +72,8 @@ function App() {
   const [financialData, setFinancialData] = useState<FinancialData>(defaultFinancialData);
   const [scenarioData, setScenarioData] = useState<ScenarioData>(defaultScenarioData);
   const [scenarioModified, setScenarioModified] = useState(false); // 追蹤使用者是否手動修改過情境假設
+  const [liquiditySettings, setLiquiditySettings] = useState<LiquiditySettings>(defaultLiquiditySettings);
+  const [userExpectedSellingPrice, setUserExpectedSellingPrice] = useState<number | undefined>(undefined);
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [showMcpConfig, setShowMcpConfig] = useState(false);
   const [mcpConfigId, setMcpConfigId] = useState(() => 
@@ -104,6 +118,40 @@ function App() {
     setScenarioData(newScenarioData);
   }, []);
 
+  // 即時解析流動性（供表單 readout 與市場面板顯示；與 handleCalculate 用同一 resolver）。
+  // 資料不足 → score null、折價 0%（graceful）。
+  const resolvedLiquidity = useMemo<LiquidityResolved>(
+    () =>
+      resolveLiquidity(
+        liquiditySettings,
+        propertyData.city,
+        propertyData.district,
+        liquidityCache,
+        CACHE_TRANSACTION_YEAR
+      ),
+    [liquiditySettings, propertyData.city, propertyData.district]
+  );
+
+  // 市場面板用的資料：附上流動性百分位（只讀顯示，不影響引擎計算）。
+  const marketDataWithLiquidity = useMemo(
+    () => (marketData ? { ...marketData, liquidityScore: resolvedLiquidity.score } : marketData),
+    [marketData, resolvedLiquidity.score]
+  );
+
+  // 預估售價來源（供表單 caption 顯示 user / 區域均價推估 / 成長率公式推估）。
+  const resolvedPriceSource = useMemo(
+    () => resolveExpectedSellingPrice(userExpectedSellingPrice, marketData, propertyData).source,
+    [userExpectedSellingPrice, marketData, propertyData]
+  );
+  // MCP 推估的預估售價（供輸入框 placeholder 顯示，如 2175）。
+  const mcpDerivedPrice = useMemo(
+    () =>
+      marketData && marketData.averagePrice > 0 && propertyData.area > 0
+        ? Math.round(marketData.averagePrice * propertyData.area)
+        : null,
+    [marketData, propertyData.area]
+  );
+
   // 執行分析計算
   const handleCalculate = useCallback(() => {
     // 驗證必填欄位
@@ -112,14 +160,31 @@ function App() {
       return;
     }
 
+    // 解析流動性折價一次（design §3）：以靜態快取的全城件數排名出 LiquidityResolved，
+    // 再 thread 進同一個 scenario，讓 sell-now / hold / break-even / 圖表共用同一折價值。
+    // 資料不足時 resolveLiquidity 會回傳 score null、折價 0%（graceful，＝整合前行為）。
+    const liquidity: LiquidityResolved = resolveLiquidity(
+      liquiditySettings,
+      propertyData.city,
+      propertyData.district,
+      liquidityCache,
+      CACHE_TRANSACTION_YEAR
+    );
+
+    const scenarioWithParams: ScenarioData = {
+      ...scenarioData,
+      liquidity,
+      userExpectedSellingPrice, // 預估目前售價（undefined → §5.1 precedence 回退）
+    };
+
     const analysisResult = calculateAnalysis(
       propertyData,
       financialData,
-      scenarioData,
+      scenarioWithParams,
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData]);
+  }, [propertyData, financialData, scenarioData, marketData, liquiditySettings, userExpectedSellingPrice]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -208,6 +273,13 @@ function App() {
               data={scenarioData}
               onChange={handleScenarioChange}
               marketData={marketData}
+              liquiditySettings={liquiditySettings}
+              onLiquidityChange={setLiquiditySettings}
+              resolvedLiquidity={resolvedLiquidity}
+              userExpectedSellingPrice={userExpectedSellingPrice}
+              onUserPriceChange={setUserExpectedSellingPrice}
+              resolvedPriceSource={resolvedPriceSource}
+              mcpDerivedPrice={mcpDerivedPrice}
             />
 
             {/* 計算按鈕 */}
@@ -227,10 +299,12 @@ function App() {
           {/* 右側：市場資料（1 column） */}
           <div className="space-y-6">
             <MarketDataPanel
-              data={marketData}
+              data={marketDataWithLiquidity}
               isLoading={marketDataLoading}
               error={marketDataError}
               onRefresh={handleRefreshMarketData}
+              transactionYear={CACHE_TRANSACTION_YEAR}
+              cityDistrictN={resolvedLiquidity.cityDistrictN}
             />
           </div>
         </div>

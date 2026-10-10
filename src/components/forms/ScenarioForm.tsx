@@ -3,15 +3,54 @@
  * 讓使用者設定市場預測參數和分析期間
  */
 
-import type { ScenarioData, MarketData } from '../../types';
+import type {
+  ScenarioData,
+  MarketData,
+  LiquiditySettings,
+  LiquidityResolved,
+  ExpectedPriceSource,
+} from '../../types';
+import { LIQUIDITY_DISCOUNT } from '../../utils/liquidity';
 
 interface ScenarioFormProps {
   data: ScenarioData;
   onChange: (data: ScenarioData) => void;
   marketData?: MarketData | null;
+  // 流動性折價（A）
+  liquiditySettings: LiquiditySettings;
+  onLiquidityChange: (settings: LiquiditySettings) => void;
+  resolvedLiquidity: LiquidityResolved;
+  // 預估目前售價（D）
+  userExpectedSellingPrice?: number;
+  onUserPriceChange: (price: number | undefined) => void;
+  resolvedPriceSource: ExpectedPriceSource;
+  mcpDerivedPrice: number | null;
 }
 
-export function ScenarioForm({ data, onChange, marketData }: ScenarioFormProps) {
+/** 預估售價來源 → 中文 caption。 */
+function priceSourceLabel(source: ExpectedPriceSource): string {
+  switch (source) {
+    case 'user':
+      return '使用者輸入';
+    case 'mcp':
+      return '區域均價推估';
+    case 'growth':
+      return '成長率公式推估';
+  }
+}
+
+export function ScenarioForm({
+  data,
+  onChange,
+  marketData,
+  liquiditySettings,
+  onLiquidityChange,
+  resolvedLiquidity,
+  userExpectedSellingPrice,
+  onUserPriceChange,
+  resolvedPriceSource,
+  mcpDerivedPrice,
+}: ScenarioFormProps) {
   const handleChange = (field: keyof ScenarioData, value: number) => {
     onChange({ ...data, [field]: value });
   };
@@ -144,6 +183,110 @@ export function ScenarioForm({ data, onChange, marketData }: ScenarioFormProps) 
                 如將資金投入股市/ETF 的預期報酬率
               </p>
             </div>
+          </div>
+        </div>
+
+        {/* 流動性 / 變現風險（A）+ 預估目前售價（D） */}
+        <div>
+          <h3 className="text-sm font-medium text-gray-600 mb-3 pb-2 border-b">
+            流動性 / 變現風險
+          </h3>
+
+          {/* 預估目前售價（D-USERPRICE） */}
+          <div className="mb-4">
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              預估目前售價（萬元，可留空）
+            </label>
+            <input
+              type="number"
+              value={userExpectedSellingPrice ?? ''}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                onUserPriceChange(Number.isFinite(v) && v > 0 ? v : undefined);
+              }}
+              placeholder={
+                mcpDerivedPrice !== null
+                  ? `例如 ${mcpDerivedPrice}（區域均價推估）`
+                  : '留空則由系統依市場資料／成長率推估'
+              }
+              min="0"
+              step="1"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            />
+            <p className="text-xs text-gray-500 mt-1">
+              這是「今天的售價」基準：現在出售照用、持有情境會隨房價年增率成長。
+              留空時優先用區域均價推估，無資料則退回成長率公式。
+            </p>
+            <p className="text-xs text-blue-600 mt-0.5">
+              目前採用來源：{priceSourceLabel(resolvedPriceSource)}
+            </p>
+          </div>
+
+          {/* 流動性折價開關 + 上限（A） */}
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={liquiditySettings.enabled}
+                onChange={(e) =>
+                  onLiquidityChange({ ...liquiditySettings, enabled: e.target.checked })
+                }
+                className="w-4 h-4"
+              />
+              <span className="text-sm font-medium text-gray-800">套用流動性折價</span>
+            </label>
+
+            <div className="mt-3">
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                最低流動性折價上限（%）
+              </label>
+              <input
+                type="number"
+                value={liquiditySettings.maxDiscountPct}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  onLiquidityChange({
+                    ...liquiditySettings,
+                    maxDiscountPct: Number.isFinite(v) ? v : 0,
+                  });
+                }}
+                disabled={!liquiditySettings.enabled}
+                min={LIQUIDITY_DISCOUNT.maxDiscountRange.min}
+                max={LIQUIDITY_DISCOUNT.maxDiscountRange.max}
+                step="0.5"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-50"
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                範圍 {LIQUIDITY_DISCOUNT.maxDiscountRange.min}–
+                {LIQUIDITY_DISCOUNT.maxDiscountRange.max}%；設為 0 或關閉開關即不折價。
+              </p>
+            </div>
+
+            {/* 解析結果 readout */}
+            <div className="mt-3 pt-3 border-t border-amber-200 text-xs text-gray-700 space-y-0.5">
+              <p>
+                成交件數：
+                {resolvedLiquidity.transactionCount !== null
+                  ? `${resolvedLiquidity.transactionCount} 件（民國 ${resolvedLiquidity.transactionYear} 年）`
+                  : '資料不足'}
+              </p>
+              <p>
+                流動性百分位：
+                {resolvedLiquidity.score !== null
+                  ? `${(resolvedLiquidity.score * 100).toFixed(0)}%（同市 ${resolvedLiquidity.cityDistrictN} 區排名）`
+                  : '資料不足，未套用折價'}
+              </p>
+              <p>
+                實際折價：
+                <span className="font-medium">
+                  {resolvedLiquidity.discountPct.toFixed(1)}%
+                </span>
+              </p>
+            </div>
+
+            <p className="mt-2 text-[11px] text-amber-700">
+              ⚠️ 成交件數為市場熱度／流動性指標，非官方移轉棟數，非預測。此折價為「假設」，可調整、可關閉。
+            </p>
           </div>
         </div>
 

@@ -11,9 +11,18 @@ interface MarketDataPanelProps {
   isLoading: boolean;
   error: string | null;
   onRefresh: () => void;
+  transactionYear?: number;    // ROC 年（成交件數的年度標示）
+  cityDistrictN?: number;      // 同市參與排名的區數（供百分位揭露）
 }
 
-export function MarketDataPanel({ data, isLoading, error, onRefresh }: MarketDataPanelProps) {
+export function MarketDataPanel({
+  data,
+  isLoading,
+  error,
+  onRefresh,
+  transactionYear,
+  cityDistrictN,
+}: MarketDataPanelProps) {
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
       <div className="flex items-center justify-between mb-4">
@@ -107,20 +116,30 @@ export function MarketDataPanel({ data, isLoading, error, onRefresh }: MarketDat
               )}
             </div>
 
-            {/* 成交量 */}
-            <div className="p-4 bg-gray-50 rounded-lg">
-              <p className="text-xs text-gray-500 mb-1">近期成交量</p>
+            {/* 成交件數（流動性指標）— 誠實標示（D-SEMANTICS）：非移轉棟數、非預測 */}
+            <div
+              className="p-4 bg-gray-50 rounded-lg"
+              title="成交件數為市場熱度／流動性指標，非官方移轉棟數，非預測"
+            >
+              <p className="text-xs text-gray-500 mb-1">
+                成交件數（流動性指標）
+                {transactionYear !== undefined && (
+                  <span className="ml-1">· 民國 {transactionYear} 年</span>
+                )}
+              </p>
               <p className="text-xl font-bold text-gray-900">
                 {data.transactionVolume}
-                <span className="text-sm font-normal text-gray-500 ml-1">筆/月</span>
+                <span className="text-sm font-normal text-gray-500 ml-1">件</span>
               </p>
-              {data.volumeYoYChange !== undefined && (
-                <div className="flex items-center gap-1 mt-1">
-                  {renderTrend(data.volumeYoYChange)}
-                  <span className={`text-xs ${getTrendColor(data.volumeYoYChange)}`}>
-                    {data.volumeYoYChange >= 0 ? '+' : ''}{data.volumeYoYChange.toFixed(1)}% YoY
-                  </span>
-                </div>
+              {data.liquidityScore !== undefined && data.liquidityScore !== null ? (
+                <p className="text-xs text-gray-500 mt-1">
+                  流動性 PR{(data.liquidityScore * 100).toFixed(0)}
+                  {cityDistrictN !== undefined && cityDistrictN > 0 && (
+                    <span className="ml-1">（同市 {cityDistrictN} 區）</span>
+                  )}
+                </p>
+              ) : (
+                <p className="text-xs text-gray-400 mt-1">流動性資料不足</p>
               )}
             </div>
 

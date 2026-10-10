@@ -130,6 +130,11 @@ export function ComparisonChart({
             <span>持有出租：租金收入 - 持有成本 + 房價增值</span>
           </div>
         </div>
+        {(result.sellNow.appliedLiquidityDiscountPct ?? 0) > 0 && (
+          <p className="mt-2 text-xs text-amber-700">
+            流動性折價已反映於兩條曲線（成交件數為流動性指標，非官方移轉棟數，非預測）。
+          </p>
+        )}
       </div>
     </div>
   );
