@@ -76,10 +76,13 @@ export function MarketDataPanel({ data, isLoading, error, onRefresh }: MarketDat
                 {data.averagePrice.toFixed(1)}
                 <span className="text-sm font-normal text-gray-500 ml-1">萬/坪</span>
               </p>
-              <div className="flex items-center gap-1 mt-1">
+              <div
+                className="flex items-center gap-1 mt-1"
+                title="YoY 為系統假設值，非實價登錄真實年增率"
+              >
                 {renderTrend(data.priceYoYChange)}
                 <span className={`text-xs ${getTrendColor(data.priceYoYChange)}`}>
-                  {data.priceYoYChange >= 0 ? '+' : ''}{data.priceYoYChange.toFixed(1)}% YoY
+                  {data.priceYoYChange >= 0 ? '+' : ''}{data.priceYoYChange.toFixed(1)}% YoY（假設值）
                 </span>
               </div>
             </div>
@@ -92,10 +95,13 @@ export function MarketDataPanel({ data, isLoading, error, onRefresh }: MarketDat
                 <span className="text-sm font-normal text-gray-500 ml-1">元/月</span>
               </p>
               {data.rentYoYChange !== undefined && (
-                <div className="flex items-center gap-1 mt-1">
+                <div
+                  className="flex items-center gap-1 mt-1"
+                  title="YoY 為系統假設值，非真實租金年增率"
+                >
                   {renderTrend(data.rentYoYChange)}
                   <span className={`text-xs ${getTrendColor(data.rentYoYChange)}`}>
-                    {data.rentYoYChange >= 0 ? '+' : ''}{data.rentYoYChange.toFixed(1)}% YoY
+                    {data.rentYoYChange >= 0 ? '+' : ''}{data.rentYoYChange.toFixed(1)}% YoY（假設值）
                   </span>
                 </div>
               )}

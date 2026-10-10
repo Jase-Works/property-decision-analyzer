@@ -441,6 +441,52 @@ describe('FEAT-003 #6 — calculateHoldAndRent 邊界守衛', () => {
   })
 })
 
+// ===========================================
+// FEAT-004 SCOPE #8 — generateYearlyProjections 欄位改名為 avg*（累計平均語意）
+// ===========================================
+//
+// 欄位由 rentalIncome/holdingCosts 改名為 avgRentalIncome/avgHoldingCosts，
+// 以誠實反映其為「累計平均（總額 ÷ year）」而非當年實際值。
+// 本測試鎖定：(1) 新欄名存在、舊欄名移除；(2) 第 N 年值 === 累計總額 / N。
+
+describe('FEAT-004 #8 — YearlyProjection 改名欄位 avg* 的形狀與語意', () => {
+  const projections = generateYearlyProjections(
+    canonicalProperty,
+    canonicalFinancial,
+    canonicalScenario,
+    canonicalMarketData,
+  )
+
+  it('每個 projection 具有 avgRentalIncome / avgHoldingCosts，且不再有舊欄名', () => {
+    for (const p of projections) {
+      expect(p).toHaveProperty('avgRentalIncome')
+      expect(p).toHaveProperty('avgHoldingCosts')
+      // 舊欄名已移除
+      expect(p).not.toHaveProperty('rentalIncome')
+      expect(p).not.toHaveProperty('holdingCosts')
+    }
+  })
+
+  it('year 0：累計平均為 0', () => {
+    const y0 = projections.find((p) => p.year === 0)!
+    expect(y0.avgRentalIncome).toBe(0)
+    expect(y0.avgHoldingCosts).toBe(0)
+  })
+
+  it('第 N 年：avg* === 對應累計總額 / N（累計平均語意）', () => {
+    const year = canonicalScenario.holdingPeriodYears // 5
+    const projN = projections.find((p) => p.year === year)!
+    const holdN = calculateHoldAndRent(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: year },
+      canonicalMarketData,
+    )
+    expect(projN.avgRentalIncome).toBeCloseTo(holdN.totalRentalIncome / year, 10)
+    expect(projN.avgHoldingCosts).toBeCloseTo(holdN.totalHoldingCosts / year, 10)
+  })
+})
+
 describe('FEAT-003 #6 — calculateSellNow 邊界守衛', () => {
   it('holdingYears=0（canonical 購入日為未來 → 實際持有 0 年）：annualizedReturn sentinel', () => {
     // canonicalProperty.purchaseDate 設為未來，calculateHoldingYears clamp 到 0，

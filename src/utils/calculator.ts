@@ -268,6 +268,9 @@ export function calculateSellNow(
   );
   
   // 房地合一稅
+  // 注意：capitalGain = 售價 − 購入價，未扣除可抵減的「取得成本 / 改良費用」
+  // （如仲介費、契稅、代書費、裝修等）。真實房地合一稅基應再扣除這些成本，
+  // 因此此處的 capitalGain 偏高、算出的稅額偏高（保守 / overstates 房地合一稅）。
   const capitalGain = estimatedSellingPrice - property.purchasePrice;
   const taxRate = getCapitalGainsTaxRate(holdingYears);
   const capitalGainsTax = capitalGain > 0 ? capitalGain * taxRate : 0;
@@ -387,6 +390,8 @@ export function calculateHoldAndRent(
   const futureTransactionCosts = calculateTransactionCosts(futureSellingPrice);
   
   // 未來房地合一稅
+  // 注意：futureCapitalGain = 未來售價 − 購入價，同樣未扣除可抵減的
+  // 取得成本 / 改良費用，故稅基偏高、算出的稅額偏高（保守 / overstates 房地合一稅）。
   const futureCapitalGain = futureSellingPrice - property.purchasePrice;
   const futureTaxRate = getCapitalGainsTaxRate(currentHoldingYears + years);
   const futureCapitalGainsTax = futureCapitalGain > 0 ? futureCapitalGain * futureTaxRate : 0;
@@ -516,8 +521,8 @@ export function generateYearlyProjections(
         year: 0,
         sellNowCumulative: sellNowBase.pureProfit, // 用純獲利，不是淨收入
         holdAndRentCumulative: 0,
-        rentalIncome: 0,
-        holdingCosts: 0,
+        avgRentalIncome: 0,
+        avgHoldingCosts: 0,
         propertyValue: property.purchasePrice,
       });
     } else {
@@ -533,8 +538,9 @@ export function generateYearlyProjections(
         year,
         sellNowCumulative: sellNowTotalReturn, // helper 導出，與卡片一致
         holdAndRentCumulative: holdResult.totalReturn, // 純報酬（已扣初始投入）
-        rentalIncome: holdResult.totalRentalIncome / year,
-        holdingCosts: holdResult.totalHoldingCosts / year,
+        // 累計平均（總額 ÷ year），非當年實際值；欄名已改為 avg* 以免語意誤導。
+        avgRentalIncome: holdResult.totalRentalIncome / year,
+        avgHoldingCosts: holdResult.totalHoldingCosts / year,
         propertyValue: holdResult.futureSellingPrice,
       });
     }

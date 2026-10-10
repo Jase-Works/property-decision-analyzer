@@ -171,14 +171,19 @@ function generateChartData(
       holdAndRent: 0, // 持有尚未產生報酬
     });
 
-    // 線性插值生成後續年份（持有線為粗略近似，僅在無 projections 時使用）
+    // ⚠️ LAST-RESORT 近似：持有線以「終值 ÷ 年數 × year」畫成直線，
+    // 這是最後手段的粗略近似，不是真實的持有出租曲線（會掩蓋前期因交易成本/
+    // 低權益造成的 J 型負報酬段）。真實曲線由主分支的 yearlyProjections
+    // （generateYearlyProjections 逐年 calculateHoldAndRent）提供；
+    // 本元件在 fallback 時僅有 AnalysisResult、沒有逐年重算所需的原始輸入，
+    // 故僅在 yearlyProjections 為空時，才以此直線近似暫代。
     const holdAndRentYearlyReturn = holdAndRent.totalReturn / holdingYears;
 
     for (let year = 1; year <= holdingYears; year++) {
       data.push({
         year,
         sellNow: sellNowTrajectory(sellNow, year, alternativeInvestmentReturn),
-        holdAndRent: holdAndRentYearlyReturn * year,
+        holdAndRent: holdAndRentYearlyReturn * year, // last-resort 直線近似（見上註）
       });
     }
   }

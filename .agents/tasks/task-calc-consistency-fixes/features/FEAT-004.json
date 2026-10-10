@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-004",
+  "type": "docs",
+  "description": "Honest labeling + low-risk clarity (SCOPE #4, #5, #7, #8). No silent numeric changes: predictor coefficients and mcpClient YoY values stay the same; only names/comments/user-facing labels change, plus the lower-risk field-rename/chart-curve for generateYearlyProjections. Independent of FEAT-003; depends on FEAT-002 only for the generateYearlyProjections final shape.",
+  "status": "completed",
+  "steps": [
+    "predictor.ts (SCOPE #4): change header/docstrings from '加權多因子線性迴歸模型' to 'transparent hand-tuned linear what-if model (NOT a fitted regression)'; relabel user-facing wording from 預測/forecast to 情境假設/scenario assumption in comments and exported labels; comment calculateConfidenceInterval's annualUncertainty=0.02 as ILLUSTRATIVE (not data-derived). Do NOT change PRICE_MODEL/RENT_MODEL coefficients or generatePrediction math.",
+    "PredictionDisclaimer.tsx / PredictionPanel.tsx (SCOPE #4): adjust user-facing copy to present output as a transparent scenario assumption / what-if, not a fitted forecast; keep existing numeric disclaimers.",
+    "mcpClient.ts ~L250-253 (SCOPE #5): promote estimatedPriceYoY=2.5 / estimatedRentYoY=1.5 to module-level named constants ASSUMED_PRICE_YOY / ASSUMED_RENT_YOY with explicit 'ASSUMPTION, not real YoY data' comments; keep values and the TODO. Optionally extract a pure getAssumedYoY() accessor for testability.",
+    "ScenarioForm.tsx / MarketDataPanel.tsx (SCOPE #5): where these placeholder YoY values are shown as '市場歷史 YoY', annotate/tooltip them as 假設值 so App.tsx's default-seeding (L85-93) is not presented as real market data. No number change.",
+    "calculator.ts (SCOPE #7): add a comment at both capitalGain sites (calculateSellNow and futureCapitalGain in calculateHoldAndRent) that capitalGain = sellingPrice - purchasePrice ignores deductible acquisition/improvement costs and overstates 房地合一 tax (conservative). Optional one-line UI note near the tax figure. No behavior change; do NOT add a deduction input unless trivial and explicitly requested (default: comment only).",
+    "calculator.ts generateYearlyProjections (SCOPE #8): the rentalIncome/holdingCosts fields are cumulative averages (total/year) but named as per-year actuals. LOWER-RISK chosen option: rename YearlyProjection fields to avgRentalIncome/avgHoldingCosts (update types/index.ts + all consumers) and add a clarifying comment. Update any component reading those fields.",
+    "ComparisonChart.tsx fallback (SCOPE #8): make the fallback draw the real hold-and-rent curve by recomputing calculateHoldAndRent per year (same pattern as primary projections) instead of the straight line totalReturn/years*year. If per-year recompute in the component is undesirable, keep the straight line only as a last-resort approximation and add a comment saying so."
+  ],
+  "acceptance_criteria": [
+    "predictPriceGrowthRate(baseline) still toBeCloseTo(7.01,2) and override short-circuit returns the override verbatim — proving no silent numeric change.",
+    "predictor source no longer calls itself a fitted/迴歸 forecast; user-facing copy says scenario assumption / what-if.",
+    "mcpClient YoY are named constants commented as assumptions; values unchanged (2.5 / 1.5); if getAssumedYoY() added, a test asserts it returns those constants.",
+    "capitalGain comment present at both sites in calculator.ts.",
+    "generateYearlyProjections per-year fields renamed/commented and all consumers compile; at year N the value equals total/N.",
+    "ComparisonChart fallback no longer draws a straight line for hold-and-rent (or is explicitly commented as last-resort approximation)."
+  ],
+  "verification": [
+    "npm run test",
+    "npm run build",
+    "npm run lint"
+  ],
+  "blocked_reason": null,
+  "findings": "Completed. SCOPE #4: predictor.ts header/docstrings/inline comments relabeled from 加權多因子線性迴歸模型 to transparent hand-tuned linear what-if (NOT a fitted regression); PRICE_MODEL/RENT_MODEL commented as hand-set constants; annualUncertainty=0.02 commented as ILLUSTRATIVE (not data-derived). PredictionDisclaimer.tsx + PredictionPanel.tsx user-facing copy reframed as 情境假設/what-if, numeric disclaimers kept. Coefficients and generatePrediction math UNCHANGED (beta/gamma, 0.02, 1.96 all intact; baseline predictPriceGrowthRate ≈ 7.01 locked by test). SCOPE #5: mcpClient estimatedPriceYoY/estimatedRentYoY promoted to module-level exported constants ASSUMED_PRICE_YOY=2.5 / ASSUMED_RENT_YOY=1.5 with 'ASSUMPTION, not real YoY data' header comment + TODO kept; added pure getAssumedYoY() accessor; ScenarioForm.tsx and MarketDataPanel.tsx now surface these as 假設值 (label + title tooltip) instead of 市場歷史. Values unchanged. SCOPE #7: capitalGain tax-base overstatement comment added at both sites (calculateSellNow + futureCapitalGain in calculateHoldAndRent); no behavior change. SCOPE #8: YearlyProjection fields renamed rentalIncome/holdingCosts -> avgRentalIncome/avgHoldingCosts (types/index.ts + calculator.ts producer; no other consumers existed — ComparisonChart does not read them) with cumulative-average clarifying comment; ComparisonChart fallback straight line kept but strongly commented as LAST-RESORT approximation (component only has AnalysisResult, lacks raw inputs to recompute per-year curve — the allowed option per FEAT spec). Tests: added FEAT-004 blocks — predictor.test.ts baseline-unchanged guard (≈7.01) + override short-circuit + getAssumedYoY/ASSUMED_* value assertions; calculator.test.ts renamed-field shape test (avg* present, old names absent, year N === total/N). No silent numeric change: no displayed number altered (only labels/wording/field-names). Verification: npm run test 38 passed (was 30, +8); npm run build 0 TS errors; npm run lint exit 0 (pre-existing warnings only, no errors); npx playwright test --list still lists e2e/street-pricing.spec.ts (3 tests)."
+}

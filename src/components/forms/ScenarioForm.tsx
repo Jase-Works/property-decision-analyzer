@@ -62,8 +62,11 @@ export function ScenarioForm({ data, onChange, marketData }: ScenarioFormProps) 
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 房價年增率（%）
                 {marketData?.priceYoYChange !== undefined && (
-                  <span className="ml-2 text-xs font-normal text-blue-600">
-                    市場歷史: {formatYoY(marketData.priceYoYChange)} YoY
+                  <span
+                    className="ml-2 text-xs font-normal text-blue-600"
+                    title="此 YoY 為系統假設值（非實價登錄真實年增率），僅供預帶參考"
+                  >
+                    假設值: {formatYoY(marketData.priceYoYChange)} YoY
                   </span>
                 )}
               </label>
@@ -85,8 +88,11 @@ export function ScenarioForm({ data, onChange, marketData }: ScenarioFormProps) 
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 租金年增率（%）
                 {marketData?.rentYoYChange !== undefined && (
-                  <span className="ml-2 text-xs font-normal text-green-600">
-                    市場歷史: {formatYoY(marketData.rentYoYChange)} YoY
+                  <span
+                    className="ml-2 text-xs font-normal text-green-600"
+                    title="此 YoY 為系統假設值（非真實租金年增率），僅供預帶參考"
+                  >
+                    假設值: {formatYoY(marketData.rentYoYChange)} YoY
                   </span>
                 )}
               </label>

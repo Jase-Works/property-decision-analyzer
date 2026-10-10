@@ -17,6 +17,11 @@ import {
   getLatestEconomicData,
   BASELINE_SCENARIO,
 } from './predictor'
+import {
+  getAssumedYoY,
+  ASSUMED_PRICE_YOY,
+  ASSUMED_RENT_YOY,
+} from './mcpClient'
 import type { MacroAssumptions } from '../types/prediction'
 
 /** 一組數值欄位是否全部有限（NaN / Infinity 皆算不有限）。 */
@@ -129,5 +134,55 @@ describe('FEAT-003 #6 — getLatestEconomicData', () => {
     // 守衛程式碼即引用這些常數，確保回退不會產生除以 0 的 NaN。
     expect(BASELINE_SCENARIO.assumptions.salaryGrowthRate).toBe(2.5)
     expect(BASELINE_SCENARIO.assumptions.populationGrowthRate).toBe(-0.3)
+  })
+})
+
+// ===========================================
+// FEAT-004 SCOPE #4 — 誠實標示：baseline 無聲數值變動保護線 + override 短路
+// ===========================================
+//
+// FEAT-004 只改名稱/註解/使用者文案，不得改係數或數學。
+// 以下兩項重申（並與 FEAT-003 的 oracle 一致）：relabel 後 baseline 仍 ≈ 7.01，
+// override 仍逐字短路回傳，證明「無聲數值變動」未發生。
+
+describe('FEAT-004 #4 — predictor relabel 後數值不變（no silent numeric change）', () => {
+  const baseline: MacroAssumptions = {
+    cpiGrowthRate: 2.0,
+    salaryGrowthRate: 2.5,
+    populationGrowthRate: -0.3,
+  }
+
+  it('baseline-unchanged guard：predictPriceGrowthRate(baseline) 仍 ≈ 7.01', () => {
+    expect(predictPriceGrowthRate(baseline)).toBeCloseTo(7.01, 2)
+  })
+
+  it('override short-circuit：priceGrowthRateOverride 逐字回傳', () => {
+    expect(
+      predictPriceGrowthRate({ ...baseline, priceGrowthRateOverride: 2.34 }),
+    ).toBe(2.34)
+  })
+
+  it('override short-circuit：rentGrowthRateOverride 逐字回傳', () => {
+    expect(
+      predictRentGrowthRate({ ...baseline, rentGrowthRateOverride: 5.67 }, 7.01),
+    ).toBe(5.67)
+  })
+})
+
+// ===========================================
+// FEAT-004 SCOPE #5 — mcpClient YoY 假設常數（具名、值不變）
+// ===========================================
+
+describe('FEAT-004 #5 — getAssumedYoY 回傳具名假設常數（2.5 / 1.5，值未變）', () => {
+  it('ASSUMED_* 常數值維持 2.5 / 1.5', () => {
+    expect(ASSUMED_PRICE_YOY).toBe(2.5)
+    expect(ASSUMED_RENT_YOY).toBe(1.5)
+  })
+
+  it('getAssumedYoY() 回傳對應的具名常數', () => {
+    expect(getAssumedYoY()).toEqual({ priceYoY: 2.5, rentYoY: 1.5 })
+    // 並與匯出的具名常數一致
+    expect(getAssumedYoY().priceYoY).toBe(ASSUMED_PRICE_YOY)
+    expect(getAssumedYoY().rentYoY).toBe(ASSUMED_RENT_YOY)
   })
 })

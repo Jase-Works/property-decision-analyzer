@@ -8,6 +8,32 @@
 
 import type { MarketData } from '../types';
 
+// ===========================================
+// YoY 假設常數（ASSUMPTION, not real YoY data）
+// ===========================================
+//
+// ⚠️ 以下兩個值是「假設的占位值」（hardcoded placeholders / ASSUMPTION），
+// 不是從實價登錄歷史資料計算出來的真實年增率（NOT real YoY data）。
+// 它們會被填入 MarketData.priceYoYChange / rentYoYChange，再被 UI 當作
+// 「市場 YoY」顯示並用來預帶情境成長率。因此 UI 必須清楚標示為「假設值」，
+// 以免被誤認為真實市場數據（對應 audit §4.20 與使用者「設定值沒有重新帶入」疑慮）。
+// TODO: 實際應查詢去年同期資料來計算真實 YoY，再移除這些假設常數。
+
+/** 假設的房價年增率（%）—— 占位值，非真實 YoY 資料。 */
+export const ASSUMED_PRICE_YOY = 2.5;
+
+/** 假設的租金年增率（%）—— 占位值，非真實 YoY 資料。 */
+export const ASSUMED_RENT_YOY = 1.5;
+
+/**
+ * 取得 YoY 假設值（純函數，便於測試）。
+ *
+ * 回傳的是「假設值」而非真實市場 YoY；呼叫端若要顯示，應標註為假設值。
+ */
+export function getAssumedYoY(): { priceYoY: number; rentYoY: number } {
+  return { priceYoY: ASSUMED_PRICE_YOY, rentYoY: ASSUMED_RENT_YOY };
+}
+
 // MCP 回應格式
 interface McpResponse<T = unknown> {
   jsonrpc: '2.0';
@@ -246,10 +272,9 @@ export async function fetchMarketData(
     throw new Error('無法取得市場資料，請確認 MCP 設定是否正確');
   }
 
-  // 計算年增率（需要歷史資料比較，這裡使用估算值）
-  // TODO: 實際應該查詢去年同期資料來計算
-  const estimatedPriceYoY = 2.5; // 假設年增率 2.5%
-  const estimatedRentYoY = 1.5;  // 假設年增率 1.5%
+  // 年增率：目前使用「假設常數」，非真實歷史比較（見檔頭 ASSUMED_* 說明）。
+  // TODO: 實際應該查詢去年同期資料來計算真實 YoY。
+  const { priceYoY: estimatedPriceYoY, rentYoY: estimatedRentYoY } = getAssumedYoY();
 
   // 計算毛租金報酬率
   const averagePrice = salesData?.averagePrice || 0;

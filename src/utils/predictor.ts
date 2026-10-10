@@ -1,7 +1,14 @@
 /**
- * predictor.ts - 房價/租金預測引擎
+ * predictor.ts - 房價/租金情境假設引擎（scenario assumption engine）
  * 根據 prediction-model-design.md § 3 和 § 7.3
- * 使用加權多因子線性迴歸模型
+ *
+ * ⚠️ 這是「透明手調線性 what-if 模型」（transparent hand-tuned linear what-if model），
+ * 不是資料擬合的迴歸模型（NOT a fitted regression）。
+ * PRICE_MODEL / RENT_MODEL 的係數是人工設定的常數，並非從 cpi.json /
+ * salary.json / fertility.json 估計出來的；因此輸出應視為「情境假設 /
+ * scenario assumption」，而非統計上可靠的「預測 / forecast」。
+ * 它的用途是提供一個透明、可調的敏感度旋鈕（sensitivity knob），
+ * 讓使用者看到「若總體假設如此，房價/租金會怎麼走」，而非宣稱準確預測未來。
  */
 
 import type {
@@ -21,11 +28,16 @@ import fertilityData from '../data/demographic/fertility.json';
 
 // ===========================================
 // 模型係數（根據 prediction-model-design.md § 3.2）
+//
+// 注意：以下係數為「手動設定的常數」（hand-set constants），
+// 並非從歷史資料擬合（NOT fitted / estimated from data）。
+// 它們定義一個透明的線性 what-if 關係，用來做情境假設，不是迴歸估計值。
+// 請勿將其解讀為資料驗證過的預測參數。
 // ===========================================
 
-/** 房價預測模型係數 */
+/** 房價 what-if 模型係數（手調常數，非擬合值） */
 const PRICE_MODEL = {
-  /** 基礎漂移項（歷史平均房價漲幅 %） */
+  /** 基礎漂移項（假設的平均房價漲幅 %，手調常數） */
   beta0: 2.5,
   /** 通膨敏感係數（房價對 CPI 的反應） */
   beta1: 0.8,
@@ -35,9 +47,9 @@ const PRICE_MODEL = {
   beta3: 0.3,
 };
 
-/** 租金預測模型係數 */
+/** 租金 what-if 模型係數（手調常數，非擬合值） */
 const RENT_MODEL = {
-  /** 基礎漂移項（歷史平均租金漲幅 %） */
+  /** 基礎漂移項（假設的平均租金漲幅 %，手調常數） */
   gamma0: 1.5,
   /** 通膨敏感係數 */
   gamma1: 0.6,
@@ -49,9 +61,16 @@ const RENT_MODEL = {
 
 /** 信心區間參數 */
 const CONFIDENCE_PARAMS = {
-  /** 每年不確定性累積率 */
-  annualUncertainty: 0.02, // 2%
-  /** 95% 信心區間 Z 值 */
+  /**
+   * 每年不確定性累積率（每年標準差 σ）。
+   *
+   * ⚠️ 此 0.02（2%）為「示意值」（ILLUSTRATIVE），非由資料估計而來
+   * （not data-derived）。它只是用來畫出「隨時間擴大」的示意區間，
+   * √t 的形狀對隨機漫步是合理的，但 0.02 這個數字本身是任意選定的，
+   * 不代表實際歷史波動度。請勿將產生的區間當作統計上有效的信心區間。
+   */
+  annualUncertainty: 0.02, // 2%（示意值 / illustrative，非擬合）
+  /** 95% 區間 Z 值（搭配上述示意 σ，產生示意性區間寬度） */
   zScore95: 1.96,
 };
 
@@ -107,7 +126,10 @@ export const PREDEFINED_SCENARIOS: Record<Exclude<PredefinedScenario, 'custom'>,
 // ===========================================
 
 /**
- * 計算預測房價年成長率
+ * 計算房價年成長率（情境假設 / scenario assumption，非擬合預測）
+ *
+ * 以手調常數組成的線性 what-if 公式，依總體假設推算一個情境化的年成長率。
+ * 這不是統計迴歸的預測輸出，請勿解讀為對未來的準確 forecast。
  */
 export function predictPriceGrowthRate(assumptions: MacroAssumptions): number {
   const { beta0, beta1, beta2, beta3 } = PRICE_MODEL;
@@ -117,7 +139,7 @@ export function predictPriceGrowthRate(assumptions: MacroAssumptions): number {
     return assumptions.priceGrowthRateOverride;
   }
   
-  // 多因子線性迴歸公式
+  // 多因子線性 what-if 公式（手調係數，非資料擬合迴歸）
   return (
     beta0 +
     beta1 * assumptions.cpiGrowthRate +
@@ -127,7 +149,9 @@ export function predictPriceGrowthRate(assumptions: MacroAssumptions): number {
 }
 
 /**
- * 計算預測租金年成長率
+ * 計算租金年成長率（情境假設 / scenario assumption，非擬合預測）
+ *
+ * 同 predictPriceGrowthRate：手調常數的線性 what-if，不是資料擬合迴歸。
  */
 export function predictRentGrowthRate(
   assumptions: MacroAssumptions,
@@ -140,7 +164,7 @@ export function predictRentGrowthRate(
     return assumptions.rentGrowthRateOverride;
   }
   
-  // 多因子線性迴歸公式（含房價落後效應）
+  // 多因子線性 what-if 公式（含房價落後效應；手調係數，非資料擬合迴歸）
   return (
     gamma0 +
     gamma1 * assumptions.cpiGrowthRate +
@@ -150,7 +174,11 @@ export function predictRentGrowthRate(
 }
 
 /**
- * 計算 95% 信心區間
+ * 計算示意性區間（illustrative band）
+ *
+ * ⚠️ 使用的每年 σ（annualUncertainty = 0.02）為示意值而非資料估計，
+ * 因此此處產生的「區間」是示意性的、非統計上有效的 95% 信心區間。
+ * 僅用來在圖表上呈現「不確定性隨時間擴大」的視覺概念。
  */
 export function calculateConfidenceInterval(
   centralValue: number,
@@ -158,7 +186,7 @@ export function calculateConfidenceInterval(
 ): { lower: number; upper: number } {
   const { annualUncertainty, zScore95 } = CONFIDENCE_PARAMS;
   
-  // 標準誤差隨時間增加（平方根法則）
+  // 區間寬度隨時間以 √t 擴大（示意性，非由歷史波動度估計）
   const cumulativeStdDev = annualUncertainty * Math.sqrt(yearFromNow);
   const margin = centralValue * cumulativeStdDev * zScore95;
   
@@ -235,14 +263,17 @@ function generateHistoricalData(
 }
 
 /**
- * 生成完整預測
- * 
+ * 生成完整情境走勢（scenario projection，非擬合預測）
+ *
+ * 依手調 what-if 模型推算一組情境化的房價/租金走勢與示意性區間。
+ * 輸出為「情境假設」，而非統計上可靠的 forecast；horizon 越長越應視為示意。
+ *
  * @param city - 縣市
  * @param district - 區域
  * @param currentPricePerPing - 目前每坪單價（萬元）
  * @param currentMonthlyRent - 目前月租金（元）
  * @param propertyArea - 房屋坪數
- * @param horizon - 預測時間範圍（年）
+ * @param horizon - 情境時間範圍（年）
  * @param assumptions - 總體經濟假設
  * @param scenario - 使用的情境類型
  */
@@ -263,7 +294,7 @@ export function generatePrediction(
   const currentYear = new Date().getFullYear();
   const predicted: YearlyPrediction[] = [];
   
-  // 生成預測年資料
+  // 生成情境年資料（scenario assumption，非擬合預測）
   for (let y = 1; y <= horizon; y++) {
     const priceValue = currentPricePerPing * Math.pow(1 + priceGrowthRate / 100, y);
     const rentValue = currentMonthlyRent * Math.pow(1 + rentGrowthRate / 100, y);

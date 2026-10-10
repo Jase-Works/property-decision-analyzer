@@ -108,7 +108,7 @@ export function PredictionPanel({
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
             <TrendingUp className="w-5 h-5 text-purple-600" />
-            房價與租金走勢預測
+            房價與租金走勢（情境假設）
           </h3>
           {prediction && (
             <button
@@ -129,7 +129,7 @@ export function PredictionPanel({
           <div className="text-center py-8 text-gray-500">
             <TrendingUp className="w-12 h-12 mx-auto mb-3 text-gray-300" />
             <p>請先選擇縣市區域並取得市場資料</p>
-            <p className="text-sm mt-1">系統將根據市場行情預測未來走勢</p>
+            <p className="text-sm mt-1">系統將依您的總體假設推算情境走勢（what-if，非預測）</p>
           </div>
         )}
 
@@ -139,7 +139,7 @@ export function PredictionPanel({
             {/* 時間範圍選擇 */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                預測時間範圍
+                情境時間範圍
               </label>
               <div className="flex gap-2">
                 {horizonOptions.map(({ value, label }) => (
@@ -217,11 +217,11 @@ export function PredictionPanel({
               )}
             </div>
 
-            {/* 預測圖表 */}
+            {/* 情境走勢圖表（what-if，非擬合預測） */}
             {prediction && (
               <div className="bg-gray-50 rounded-lg p-4">
                 <h4 className="text-sm font-medium text-gray-700 mb-3">
-                  {activeChart === 'price' ? '房價預測' : '租金預測'} - {city}{district}
+                  {activeChart === 'price' ? '房價情境走勢' : '租金情境走勢'} - {city}{district}
                 </h4>
                 <PredictionChart
                   historical={prediction.historical}
@@ -232,7 +232,7 @@ export function PredictionPanel({
               </div>
             )}
 
-            {/* 預測摘要 */}
+            {/* 情境摘要（情境假設 / what-if，非擬合預測） */}
             {prediction && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* 房價變化 */}

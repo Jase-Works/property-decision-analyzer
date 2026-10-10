@@ -121,8 +121,10 @@ export interface YearlyProjection {
   year: number;
   sellNowCumulative: number;         // 現在出售累積報酬
   holdAndRentCumulative: number;     // 持有出租累積報酬
-  rentalIncome: number;              // 當年租金收入
-  holdingCosts: number;              // 當年持有成本
+  // 以下兩欄是「累計平均」（截至第 year 年的 總額 ÷ year），
+  // 不是「該年當年的實際值」。因此第 N 年的值 = 累計總額 / N。
+  avgRentalIncome: number;           // 截至當年的年均租金收入（累計總額 / year）
+  avgHoldingCosts: number;           // 截至當年的年均持有成本（累計總額 / year）
   propertyValue: number;             // 當年房產價值
 }
 
