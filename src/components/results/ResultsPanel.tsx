@@ -148,10 +148,20 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               <span className="text-gray-600">房地合一稅（{holdingYears}年後）</span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.futureCapitalGainsTax)} 萬</span>
             </div>
+            <div className="flex justify-between">
+              <span className="text-gray-600">清償剩餘貸款</span>
+              <span className="font-medium text-red-600">-{formatMoney(holdAndRent.remainingLoan)} 萬</span>
+            </div>
+            <div className="flex justify-between bg-red-50 -mx-6 px-6 py-2">
+              <span className="text-gray-600">初始投入（頭期款）</span>
+              <span className="font-medium text-red-600">-{formatMoney(sellNow.initialInvestment)} 萬</span>
+            </div>
             <div className="pt-3 border-t border-gray-200 bg-gray-50 -mx-6 px-6 py-3 -mb-6 rounded-b-lg">
               <div className="flex justify-between items-center">
-                <span className="text-gray-900 font-medium">總報酬</span>
-                <span className="text-2xl font-bold text-blue-600">{formatMoney(holdAndRent.totalReturn)} 萬</span>
+                <span className="text-gray-900 font-medium">總報酬（純獲利）</span>
+                <span className={`text-2xl font-bold ${holdAndRent.totalReturn >= 0 ? 'text-blue-600' : 'text-red-600'}`}>
+                  {holdAndRent.totalReturn >= 0 ? '+' : ''}{formatMoney(holdAndRent.totalReturn)} 萬
+                </span>
               </div>
               <p className="text-xs text-gray-500 mt-1">
                 年化報酬率：{holdAndRent.annualizedReturn.toFixed(2)}%

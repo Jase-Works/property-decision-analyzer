@@ -294,11 +294,14 @@ export function calculateHoldAndRent(
   const futureTaxRate = getCapitalGainsTaxRate(currentHoldingYears + years);
   const futureCapitalGainsTax = futureCapitalGain > 0 ? futureCapitalGain * futureTaxRate : 0;
   
-  // 總報酬
+  // 計算利息支出（房貸付款 - 本金攤還 = 利息）
+  const totalInterestPaid = totalMortgagePayments - principalRepaid;
+  
+  // 總報酬（從今天決策基準：只扣利息，本金已計入剩餘貸款）
   const totalReturn = 
     totalRentalIncome - 
     totalHoldingCosts - 
-    totalMortgagePayments +
+    totalInterestPaid +  // 修正：只扣利息，不扣本金
     (futureSellingPrice - futureTransactionCosts - remainingFuture - futureCapitalGainsTax) -
     (property.purchasePrice - financial.loanAmount); // 減去初始投入
   
@@ -313,6 +316,7 @@ export function calculateHoldAndRent(
     totalHoldingCosts,
     totalMortgagePayments,
     principalRepaid,
+    remainingLoan: remainingFuture,
     futureSellingPrice,
     futureTransactionCosts,
     futureCapitalGainsTax,

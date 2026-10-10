@@ -107,6 +107,7 @@ export interface HoldAndRentResult {
   totalHoldingCosts: number;         // 累計持有成本（萬元）
   totalMortgagePayments: number;     // 累計房貸支出（萬元）
   principalRepaid: number;           // 已還本金（萬元）
+  remainingLoan: number;             // X年後剩餘貸款本金（萬元）
   futureSellingPrice: number;        // 未來售價（萬元）
   futureTransactionCosts: number;    // 未來交易成本（萬元）
   futureCapitalGainsTax: number;     // 未來房地合一稅（萬元）
