@@ -1,0 +1,7 @@
+{
+  "task_id": "task-calc-consistency-fixes",
+  "task_description": "Fix 8 ranked calculation-consistency issues in property-decision-analyzer per the authoritative audit (.agents/tasks/calc-audit-2026-10-05.md): (1) ResultsPanel cash-flow line must reconcile to the interest-only headline totalReturn; (2) unify the sell-now definition through one reinvestment-inclusive shared helper driven by alternativeInvestmentReturn so card=chart=break-even; (3) break-even time-value + honest comment; (4) relabel predictor as a transparent hand-tuned what-if (not fitted regression); (5) label mcpClient hardcoded YoY as named-constant assumptions; (6) NaN/Infinity edge-case guards with UI sentinel; (7) capitalGain tax-base comment; (8) generateYearlyProjections per-year field semantics + chart fallback curve. Add Vitest (pinned exact) without breaking the Playwright e2e setup; TDD against the audit's worked numeric oracles.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}

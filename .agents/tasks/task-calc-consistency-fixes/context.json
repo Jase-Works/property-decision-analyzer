@@ -1,0 +1,27 @@
+{
+  "project_type": "React 19 + TypeScript single-page app (Vite). Pure financial calc engine in src/utils + React display components. No backend.",
+  "language": "TypeScript (~6.0.2), TSX",
+  "build_system": "Vite 8 + @vitejs/plugin-react + @tailwindcss/vite. tsconfig uses project references (tsconfig.app.json + tsconfig.node.json). STRICT: verbatimModuleSyntax=true (type-only imports MUST use `import type`), noUnusedLocals=true, noUnusedParameters=true, erasableSyntaxOnly=true. Prefix intentionally-unused params with _.",
+  "test_framework": "NONE YET for unit tests. Vitest must be ADDED (FEAT-001), pinned to an exact version, with scripts test='vitest run' and test:watch='vitest'. Playwright (@playwright/test ^1.63) already exists, testDir './e2e'. Vitest test.include MUST be ['src/**/*.test.ts'] so the two runners never collide. Do NOT modify playwright.config.ts.",
+  "build_command": "npm run build  (= tsc -b && vite build; must end with 0 TS errors)",
+  "test_command": "npm run test  (Vitest, unit only). Also: npm run lint (oxlint); npx playwright test --list (confirm e2e still enumerated).",
+  "verification_instructions": "Per item: (1) npm run test green; (2) npm run build 0 TS errors; (3) npm run lint clean; (4) npx playwright test --list still lists e2e/street-pricing.spec.ts. Oracles live in .agents/tasks/calc-audit-2026-10-05.md and the plan file; use toBeCloseTo(oracle, 2) since oracles are 2 dp. Commit per FEAT on branch calc-consistency-fixes; never push.",
+  "snapshot_or_generated_files": "none (no generated/checked-in build artifacts affect tests).",
+  "environment_constraints": "Work ONLY in the worktree /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/calc-consistency-fixes — relative paths resolve into the parent workspace, so use absolute paths. Branch calc-consistency-fixes @ 6670f7b, clean. Do not touch the main repo at ../../property-decision-analyzer. New deps must be pinned exact (no ^ ranges) per the user's dependency policy.",
+  "contribution_requirements": "git commit per completed FEAT with a clear message; never push; never force-push. Do not weaken or delete the existing Playwright e2e spec. Add tests, do not modify audit oracle expectations to fit code.",
+  "key_patterns": "Money in 萬元 unless noted; rent 元/月 and holding costs 元/年 converted to 萬元 at the use site. Rates stored as percent, /100 at use. The sell-now line is defined ONCE by a new helper sellNowTrajectory(sellNow, year, alternativeInvestmentReturn) = pureProfit + netProceeds*((1+alt/100)^year - 1); year 0 -> pureProfit. HoldAndRentResult headline totalReturn is interest-only (commit 6670f7b): subtract totalInterestPaid (= totalMortgagePayments - principalRepaid), NOT full mortgage; the ResultsPanel breakdown MUST reconcile to it. Prior FEAT run under .agents/tasks/task-fix-dataflow/ shows the same artifact conventions.",
+  "relevant_files": [
+    "src/utils/calculator.ts (calculateMonthlyPayment, calculateRemainingPrincipal, calculateSellNow, calculateHoldAndRent, calculateBreakEvenYears, generateYearlyProjections, calculateAnalysis)",
+    "src/utils/predictor.ts (predictPriceGrowthRate ~L131, predictRentGrowthRate ~L152, calculateConfidenceInterval ~L177, generateHistoricalData ~L211, getLatestEconomicData ~L395; PRICE_MODEL/RENT_MODEL coefficient constants)",
+    "src/utils/mcpClient.ts (~L250-273: estimatedPriceYoY=2.5, estimatedRentYoY=1.5 hardcoded placeholders feeding priceYoYChange/rentYoYChange; grossYield calc)",
+    "src/types/index.ts (HoldAndRentResult, SellNowResult, YearlyProjection, ScenarioData.alternativeInvestmentReturn)",
+    "src/components/results/ResultsPanel.tsx (~L198-210 '現金流考量/月均' block subtracts totalMortgagePayments; headline totalReturn display; breakEven label)",
+    "src/components/charts/ComparisonChart.tsx (generateChartData: primary uses yearlyProjections, fallback uses result.sellNow.annualizedReturn — must switch to alternativeInvestmentReturn; ComparisonChartProps may need an alternativeInvestmentReturn prop)",
+    "src/App.tsx (~L85-93 seeds scenario.priceGrowthRate/rentGrowthRate from marketData YoY placeholders; renders ComparisonChart and holds scenario.alternativeInvestmentReturn)",
+    "src/components/prediction/PredictionDisclaimer.tsx, PredictionPanel.tsx (user-facing 'forecast' wording to relabel as scenario assumption)",
+    "src/components/forms/ScenarioForm.tsx, src/components/results/MarketDataPanel.tsx (display of priceYoYChange/rentYoYChange)",
+    "package.json, vite.config.ts, tsconfig.app.json, playwright.config.ts (setup)",
+    ".agents/tasks/calc-audit-2026-10-05.md (oracle source), .agents/tasks/calc-fixes-plan-2026-10-05.md (the plan)"
+  ],
+  "directory_structure": "src/utils = pure calc/predict/MCP; src/components/{forms,results,charts,prediction} = React UI; src/types = TS interfaces; src/data = static economic/market JSON; e2e/ = Playwright (leave alone); .agents/tasks/ = planning + review artifacts (git-ignored working area)."
+}

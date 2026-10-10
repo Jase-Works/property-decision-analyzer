@@ -1,0 +1,25 @@
+{
+  "verdict": "APPROVED",
+  "summary": "All four FEATs (001-004) verified against task intent and plan oracles. D1 and D2 both satisfied; build + test + lint all green independently re-run.",
+  "verification": {
+    "npm run test": "38 passed (2 files) — vitest 5.0.3",
+    "npm run build": "tsc -b && vite build, 0 TypeScript errors",
+    "npm run lint": "oxlint exit 0, 0 errors (16 pre-existing warnings only, none in changed/new files)",
+    "npx playwright test --list": "still lists e2e/street-pricing.spec.ts (3 tests); unit runner scoped to src/**/*.test.ts only"
+  },
+  "criteria_checked": {
+    "D1_cashflow_interest_only": "PASS — ResultsPanel 月均/現金流 numerator switched from totalMortgagePayments to totalInterestPaid; caption '只扣利息（本金計入資產）' added. Reconciliation identity test reconstructs headline totalReturn ~255.93 (6dp). totalInterestPaid exposed on HoldAndRentResult (~78.88).",
+    "D1_regression_guard": "PASS — interest-only (255.93) minus old-full-mortgage (154.99) === principalRepaid, asserted toBeCloseTo(r.principalRepaid,6) and ~100.95(1dp).",
+    "D2_single_helper": "PASS — exported sellNowTrajectory(sellNow, year, alt) uses pureProfit + netProceeds*((1+alt/100)^year - 1), driven by alternativeInvestmentReturn (NOT annualizedReturn). Routed through calculateSellNow headline, generateYearlyProjections, ComparisonChart BOTH branches, and calculateBreakEvenYears. No double-count (helper reads pureProfit/netProceeds, not totalReturn).",
+    "D2_card_chart_breakeven_equal": "PASS — three-way equality test (card === helper === projection sellNowCumulative at year N) to 6dp; move-together test: alt 2%->6% raises card and projection with identical delta; year 0 == pureProfit regardless of alt; break-even monotonic with alt.",
+    "D2_app_prop_threaded": "PASS — App.tsx passes alternativeInvestmentReturn to <ComparisonChart />; ComparisonChartProps + generateChartData updated.",
+    "breakeven_comment_fixed": "PASS — '二分搜尋' replaced with '線性掃描 year 1->30 / linear scan'; DISCOUNT_BREAK_EVEN=false named constant with DISCOUNT_RATE = scenario.alternativeInvestmentReturn (no magic number); UI comparison-basis label added.",
+    "predictor_relabel_no_numeric_change": "PASS — header/docstrings/labels reframed to transparent hand-tuned linear what-if (NOT fitted regression); PRICE_MODEL/RENT_MODEL coefficients, annualUncertainty=0.02, zScore95=1.96 unchanged; predictPriceGrowthRate(baseline) toBeCloseTo(7.01,2) and override short-circuit locked by tests.",
+    "mcpClient_named_assumptions": "PASS — ASSUMED_PRICE_YOY=2.5 / ASSUMED_RENT_YOY=1.5 module-level named constants with 'ASSUMPTION, not real YoY data' comments + TODO; getAssumedYoY() accessor; tests assert values 2.5/1.5; ScenarioForm/MarketDataPanel relabel '市場歷史' -> '假設值' with tooltip.",
+    "edge_cases_finite_or_sentinel": "PASS — annualizedReturnOrSentinel (NaN sentinel) guards years<=0, initialInvestment<=0, negative base, applied identically to calculateSellNow and calculateHoldAndRent; predictor guards zero divisors and length<2 arrays (fallback to BASELINE_SCENARIO defaults); ResultsPanel formatPercent renders '—' for non-finite. Tests confirm sentinel does not leak into totalReturn.",
+    "capitalGain_comment_both_sites": "PASS — overstatement comment present at calculateSellNow capitalGain and calculateHoldAndRent futureCapitalGain; no behavior change.",
+    "yearlyProjections_fields_renamed": "PASS — rentalIncome/holdingCosts renamed to avgRentalIncome/avgHoldingCosts in types/index.ts + producer with cumulative-average comment; test asserts new names present, old absent, year N == total/N; no other consumers.",
+    "chart_fallback_addressed": "PASS — fallback both-branch sellNow now uses sellNowTrajectory with alternativeInvestmentReturn (eliminates 3rd-basis annualizedReturn drift); holdAndRent straight line kept as explicitly-commented LAST-RESORT approximation (component only has AnalysisResult, lacks raw inputs — the FEAT-004-permitted option)."
+  },
+  "findings": []
+}
