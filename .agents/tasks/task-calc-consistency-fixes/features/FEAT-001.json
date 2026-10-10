@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-001",
+  "type": "test",
+  "description": "Add Vitest (pinned exact) as the unit-test runner WITHOUT breaking the existing Playwright e2e setup, and lock the calculator engine's current-correct behavior with oracle-based tests from the audit. This establishes the TDD harness every later FEAT verifies against. Independent of FEAT-002..004 except that they depend on this runner existing.",
+  "status": "completed",
+  "steps": [
+    "In package.json add devDependency \"vitest\" pinned to an EXACT version (no ^), e.g. \"3.2.4\"; add scripts \"test\": \"vitest run\" and \"test:watch\": \"vitest\". Do not alter the existing build/lint/dev/preview scripts.",
+    "In vite.config.ts add a Vitest config block: import defineConfig from 'vitest/config' (or add a /// <reference types=\"vitest/config\" />), keep react() + tailwindcss() plugins, and set test: { include: ['src/**/*.test.ts'], environment: 'node', globals: false }. This guarantees Vitest never picks up e2e/*.spec.ts.",
+    "Run npm install to materialize vitest.",
+    "Create src/utils/calculator.test.ts with import-type-correct imports (verbatimModuleSyntax). Add oracle tests: calculateMonthlyPayment(800,2.1,30) toBeCloseTo(2.99712,4); calculateMonthlyPayment(800,0,30) toBeCloseTo(2.22222,4); calculateRemainingPrincipal(800,2.1,30,0) toBeCloseTo(800,4); (...,5) toBeCloseTo(699.0540,3); principal repaid over 5yr toBeCloseTo(100.9460,3).",
+    "Add a canonical-scenario fixture (purchase 1000, loan 800 @2.1%/30yr, hold 5yr, rent 30000/mo +2%/yr 5% vacancy, priceGrowth 3%/yr, holding costs assembled to 2.1萬/yr, alternativeInvestmentReturn as needed) and assert calculateHoldAndRent(...).totalReturn toBeCloseTo(255.93,1). Keep this fixture exported or duplicated for reuse by later FEATs.",
+    "Confirm npm run build is unaffected and npx playwright test --list still enumerates e2e/street-pricing.spec.ts."
+  ],
+  "acceptance_criteria": [
+    "npm run test runs Vitest and all tests in src/utils/calculator.test.ts pass.",
+    "npm run test does NOT execute e2e/street-pricing.spec.ts.",
+    "npx playwright test --list still lists e2e/street-pricing.spec.ts (Playwright config untouched).",
+    "vitest is pinned to an exact version in package.json devDependencies.",
+    "npm run build completes with 0 TypeScript errors."
+  ],
+  "verification": [
+    "npm install",
+    "npm run test",
+    "npm run build",
+    "npm run lint",
+    "npx playwright test --list"
+  ],
+  "blocked_reason": null,
+  "findings": "DONE. Vitest pinned EXACT at 5.0.3 (NOT the plan's example 3.2.4): vitest 3.2.x depends on vite ^5||^6||^7 and would conflict with this project's vite ^8.3.0 (clean `npm install` would fail/require --force). Vitest 4.1.11 and 5.0.3 both declare vite ^8 support; chose 5.0.3 (latest stable). `npm install` is clean, 0 vulns, no peer warnings. Scripts added: test='vitest run', test:watch='vitest' (existing dev/build/lint/preview untouched). vite.config.ts now imports defineConfig from 'vitest/config' and sets test:{ include:['src/**/*.test.ts'], environment:'node', globals:false }; `npx vitest list` confirms ONLY src/utils/calculator.test.ts is discovered, never e2e. playwright.config.ts untouched; `npx playwright test --list` still shows e2e/street-pricing.spec.ts (3 tests).\n\nTEST FILE: src/utils/calculator.test.ts (9 tests, all green). Uses toBeCloseTo at precisions: amortization 4dp (monthlyPayment), 3dp (remainingPrincipal/principalRepaid), hold-and-rent 1-2dp. All imports type-only via `import type` (verbatimModuleSyntax OK). `npm run build` 0 TS errors; `npm run lint` exit 0 (only pre-existing warnings in unrelated files, none in new files).\n\nREUSABLE CANONICAL FIXTURE (exported from src/utils/calculator.test.ts for later FEATs): canonicalProperty, canonicalFinancial, canonicalScenario, canonicalMarketData (=null), and the bundle canonicalScenarioInputs = { property, financial, scenario, marketData }. Scenario = purchase 1000萬, loan 800萬 @2.1%/30yr, hold 5yr, rent 30000元/月 (+2%/yr, 5% vacancy), priceGrowth 3%/yr, alternativeInvestmentReturn 3%.\n\nCRITICAL FIXTURE DETAIL for later FEATs: holding cost = 4.2萬/yr (monthlyManagementFee=3500元/月=42000元/yr; propertyTax/landTax/insurance=0) so totalHoldingCosts=21.00 over 5yr — the audit §3.1 label '2.1萬/yr' is imprecise; its worked totalHoldingCosts=21.00 is authoritative. purchaseDate is set to NOW+2 days (ZERO_HOLDING_PURCHASE_DATE) on purpose: calculateHoldingYears must be EXACTLY 0 to reproduce the oracle. A plain 'today' ISO string yields a tiny positive (~0.0018yr) because the date parses at 00:00 UTC vs Date.now(); that tips currentHoldingYears+5 past the 5.0 tax bracket boundary (getCapitalGainsTaxRate uses <=5 ->0.20 vs >5 ->0.15), dropping futureCapitalGainsTax from 31.85 to 23.89 and inflating totalReturn to ~263.94 instead of 255.93. A future date makes (now - purchaseDate) negative -> Math.max(0,..)=0, deterministic.\n\nVERIFIED ORACLES (engine, this fixture): calculateMonthlyPayment(800,2.1,30)=2.99712; (800,0,30)=2.22222; calculateRemainingPrincipal(800,2.1,30,0)=800, (...,5)=699.054, 5yr principalRepaid=100.946; calculateHoldAndRent canonical => totalRentalIncome=177.98, totalHoldingCosts=21.00, principalRepaid=100.95, totalInterestPaid=totalMortgagePayments-principalRepaid=78.88, interest-only totalReturn=255.93, futureCapitalGainsTax=31.85 (tax rate 0.20). totalInterestPaid is NOT yet exposed on HoldAndRentResult (FEAT/Item 1 adds it); for now it is derivable as totalMortgagePayments - principalRepaid."
+}
