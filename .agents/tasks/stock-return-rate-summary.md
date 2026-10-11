@@ -222,3 +222,37 @@ $ npm run lint         # oxlint
 $ npx playwright test  # real chromium, webServer npm run dev :5173
 → 15 passed (7.0s)   [baseline 13 + 2 new; street-pricing.spec.ts 3 untouched & green]
 ```
+
+---
+
+## FINALIZATION (post-review, on-branch — NOT merged/pushed)
+
+Review verdict: **APPROVED** (`.agents/tasks/stock-return-review.json`).
+
+- Branch: `transparency-connectivity`
+- Final commit: **5cffe1e096da273a66b1053cdc651b17f2674881**
+  (`feat: 股市報酬率 — rename label + surface 變現投入股市 LEFT line (D1–D4)`)
+- Parent: `1848b36` (feature commit sits directly on top; working tree has no uncommitted
+  feature source — only incidental artifacts: a regenerated `playwright-report/index.html`
+  test-run blob and the review step's `.agents/tasks/stock-return-review.*`).
+- NOT merged to `main`; NOT pushed (no upstream configured); no new worktree/branch created.
+
+### D1–D4 → files/functions/tests (final committed state, commit 5cffe1e)
+| Design item | Files · symbols | Tests |
+|-------------|-----------------|-------|
+| D1 relabel 替代投資報酬率 → 股市報酬率 / 再投資報酬 → 變現投入股市 (user-visible only) | `src/components/forms/ScenarioForm.tsx` (股市報酬率 input label/helper), `src/utils/calculator.ts` `calculateSellNow` (`sellNow.reinvestmentReturn` FormulaLine label+formula, `breakdown.totalFormula`), `src/components/charts/ComparisonChart.tsx` (legend + `<Legend formatter>`), `src/components/results/ResultsPanel.tsx` (headline caption) | component: label-text assertion in `ResultsPanel.correctness.test.tsx`; e2e: renamed C3 label selector |
+| D2 input + validation + 5% default | `src/components/forms/ScenarioForm.tsx` (`STOCK_RETURN_MAX_PCT=30`, clamp [0,30], `min/max`), `src/App.tsx` (`defaultScenarioData.alternativeInvestmentReturn: 5`) | component: default-5% equivalence (843.6/1410.3 oracle), edge rate=0 and rate=30 no NaN/Infinity |
+| D3 reinvestment as its own VISIBLE LEFT line + 純獲利 (engine-sourced, no component arithmetic) | `src/components/results/ResultsPanel.tsx` (`sellnow-line-reinvestmentReturn`, `sellnow-line-pureProfit`, `LineInfo`; `alternativeInvestmentReturn` threaded into `ResultsPanelProps` for caption only), `src/App.tsx` (prop pass-through) | component: lines exist + values == engine `reinvestmentReturn`/`pureProfit` (1 dp), worked-fixture to the cent, LEFT DOM reconciliation 淨收入−初始投入=純獲利 / 純獲利+變現投入股市=總報酬; e2e: `D3 透明度 … formula 解析後重算 == 顯示值` |
+| D4 connectivity (single `sellNowTrajectory`, not re-forked) | `src/utils/calculator.ts` `calculateSellNow`/`sellNowTrajectory`/`calculateBreakEvenYears` (unchanged math; rate flows form→App→engine) | component: 5→9 reinvestment/total/annualized all ↑, break-even monotonic; e2e: `D4 股市報酬率 ↑ → 左卡「變現投入股市」line ↑ AND sellnow-total ↑` |
+
+### Renamed-label test updates (justification)
+- `e2e/correctness.spec.ts`: `setByLabel(…, '替代投資報酬率', …)` → `'股市報酬率'` (×2 in `fillBaseline` + C3) and C3 title renamed — D1 renamed the visible label; the label-based locator must target the new text to select the same input; no assertion semantics changed.
+- `src/components/results/ResultsPanel.correctness.test.tsx`: 6 existing `render(<ResultsPanel …/>)` calls gained `alternativeInvestmentReturn={5}` — D3 added a required prop; `5` matches each fixture, so rendered numbers are unchanged.
+
+### Final gate results — re-verified on committed tree (commit 5cffe1e)
+```
+$ npm run build        → ✓ built; 0 TS errors (only pre-existing >500kB chunk advisory)
+$ npm test (vitest run)→ Test Files 6 passed (6); Tests 161 passed (161)   [152 baseline + 9 new]
+$ npm run lint (oxlint)→ 15 warnings total, ALL pre-existing; 0 in feature-changed files
+$ npx playwright test  → 15 passed  [13 original (10 correctness + 3 street-pricing) + 2 new]
+```
