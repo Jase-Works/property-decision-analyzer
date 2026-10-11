@@ -414,10 +414,10 @@ export function calculateSellNow(
     },
     {
       id: 'sellNow.reinvestmentReturn',
-      label: '再投資報酬',
+      label: '變現投入股市',
       value: reinvestmentReturn,
       unit: '萬',
-      formula: `淨收入 ${f(netProceeds)} × ((1 + 替代報酬 ${scenario.alternativeInvestmentReturn}%)^${scenario.holdingPeriodYears} − 1) = ${f(reinvestmentReturn)}`,
+      formula: `淨收入 ${f(netProceeds)} × ((1 + 股市報酬率 ${scenario.alternativeInvestmentReturn}%)^${scenario.holdingPeriodYears} − 1) = ${f(reinvestmentReturn)}`,
       // design addendum §0/§2.2：左卡單一前向視野註記（總報酬與年化均以未來 N 年計）。
       note: `總報酬與年化均以未來 ${scenario.holdingPeriodYears} 年計（與右卡同視野）；購入至今為沉沒期間，不計入決策年化。`,
     },
@@ -436,7 +436,7 @@ export function calculateSellNow(
   ];
   const breakdown: CardBreakdown = {
     lines,
-    totalFormula: `純獲利 ${f(pureProfit)} + 再投資報酬 ${f(reinvestmentReturn)} = ${f(totalReturn)}`,
+    totalFormula: `純獲利 ${f(pureProfit)} + 變現投入股市 ${f(reinvestmentReturn)} = ${f(totalReturn)}`,
   };
 
   return {

@@ -10,6 +10,12 @@ import { ArrowRight, Building, Wallet, Calculator, Info, ChevronDown } from 'luc
 interface ResultsPanelProps {
   result: AnalysisResult | null;
   holdingYears: number;
+  /**
+   * 股市報酬率（%）：僅用於「變現投入股市」行的 label caption（年報酬 N%）。
+   * 顯示的金額仍一律讀 sellNow.reinvestmentReturn（引擎同源，anti-drift），
+   * 此 prop 不參與任何算術。
+   */
+  alternativeInvestmentReturn: number;
 }
 
 /**
@@ -107,7 +113,7 @@ function lineOf(breakdown: CardBreakdown, id: string): FormulaLine | undefined {
   return breakdown.lines.find((l) => l.id === id);
 }
 
-export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
+export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn }: ResultsPanelProps) {
   if (!result) {
     return (
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-8">
@@ -213,9 +219,31 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               <span className="text-gray-600">初始投入（頭期款）</span>
               <span className="font-medium text-red-600" data-testid="sellnow-line-initialInvestment">-{formatMoney(sellNow.initialInvestment)} 萬</span>
             </div>
+            {/* D3：把左卡報酬恆等式的中間項顯性化，使可見行能逐步對帳到總報酬：
+                淨收入 − 初始投入 = 純獲利；純獲利 + 變現投入股市 = 總報酬。
+                兩個數值一律讀引擎結果（sellNow.pureProfit / sellNow.reinvestmentReturn），
+                元件不做任何算術（anti-drift）。 */}
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                純獲利
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.pureProfit')} />
+              </span>
+              <span className={`font-medium ${sellNow.pureProfit >= 0 ? 'text-gray-900' : 'text-red-600'}`} data-testid="sellnow-line-pureProfit">
+                {sellNow.pureProfit >= 0 ? '+' : ''}{formatMoney(sellNow.pureProfit)} 萬
+              </span>
+            </div>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                變現投入股市（年報酬 {alternativeInvestmentReturn}%，{holdingYears} 年）
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.reinvestmentReturn')} />
+              </span>
+              <span className={`font-medium ${sellNow.reinvestmentReturn >= 0 ? 'text-green-600' : 'text-red-600'}`} data-testid="sellnow-line-reinvestmentReturn">
+                {sellNow.reinvestmentReturn >= 0 ? '+' : ''}{formatMoney(sellNow.reinvestmentReturn)} 萬
+              </span>
+            </div>
             <div className="pt-3 border-t border-gray-200 bg-gray-50 -mx-6 px-6 py-3 -mb-6 rounded-b-lg">
               <div className="flex justify-between items-center">
-                <span className="text-gray-900 font-medium">總報酬（純獲利）</span>
+                <span className="text-gray-900 font-medium">總報酬（純獲利＋變現投入股市）</span>
                 <span className={`text-2xl font-bold ${sellNow.totalReturn >= 0 ? 'text-orange-600' : 'text-red-600'}`} data-testid="sellnow-total">
                   {sellNow.totalReturn >= 0 ? '+' : ''}{formatMoney(sellNow.totalReturn)} 萬
                 </span>

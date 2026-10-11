@@ -14,6 +14,13 @@ import type { MacroAssumptions } from '../../types/prediction';
 import { LIQUIDITY_DISCOUNT } from '../../utils/liquidity';
 import { resolveGrowthRates } from '../../utils/predictor';
 
+/**
+ * 股市報酬率（%）輸入上限（D2 驗證）。
+ * 非負且設一個「寬鬆但合理」的上限，避免使用者輸入 Infinity/荒謬值造成
+ * 複利再投資爆量外洩。30% 已遠高於長期股市年化（約 7–10%），足夠 what-if。
+ */
+const STOCK_RETURN_MAX_PCT = 30;
+
 interface ScenarioFormProps {
   data: ScenarioData;
   onChange: (data: ScenarioData) => void;
@@ -237,21 +244,29 @@ export function ScenarioForm({
               </p>
             </div>
 
-            {/* 替代投資報酬率 */}
+            {/* 股市報酬率 */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
-                替代投資報酬率（%）
+                股市報酬率（%）
               </label>
               <input
                 type="number"
                 value={data.alternativeInvestmentReturn ?? ''}
-                onChange={(e) => handleChange('alternativeInvestmentReturn', parseFloat(e.target.value) || 0)}
+                onChange={(e) => {
+                  // 驗證（D2）：空白/NaN → 0（沿用既有 fallback），再 clamp 到
+                  // [0, STOCK_RETURN_MAX_PCT]（非負、設上限避免 Infinity/荒謬值外洩）。
+                  const raw = parseFloat(e.target.value) || 0;
+                  const clamped = Math.min(Math.max(raw, 0), STOCK_RETURN_MAX_PCT);
+                  handleChange('alternativeInvestmentReturn', clamped);
+                }}
                 placeholder="例如：5"
                 step="0.1"
+                min="0"
+                max={STOCK_RETURN_MAX_PCT}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
               />
               <p className="text-xs text-gray-500 mt-1">
-                如將資金投入股市/ETF 的預期報酬率
+                將變現資金投入股市/ETF 的預期年報酬率（假設值，可自行設定）
               </p>
             </div>
           </div>

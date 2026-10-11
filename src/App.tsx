@@ -345,6 +345,7 @@ function App() {
             <ResultsPanel
               result={result}
               holdingYears={scenarioData.holdingPeriodYears}
+              alternativeInvestmentReturn={scenarioData.alternativeInvestmentReturn}
             />
 
             <ComparisonChart

@@ -79,7 +79,7 @@ export function ComparisonChart({
               }}
             />
             <Legend
-              formatter={(value) => (value === 'sellNow' ? '現在出售（再投資）' : '持有出租')}
+              formatter={(value) => (value === 'sellNow' ? '現在出售（投入股市）' : '持有出租')}
             />
             
             {/* 損益兩平線 */}
@@ -123,7 +123,7 @@ export function ComparisonChart({
         <div className="flex flex-wrap gap-4 text-sm text-gray-600">
           <div className="flex items-center gap-2">
             <span className="w-3 h-3 rounded-full bg-orange-500"></span>
-            <span>現在出售：淨收入投入替代投資（如 ETF）的累積報酬</span>
+            <span>現在出售：變現後投入股市（如 ETF）的累積報酬</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-3 h-3 rounded-full bg-blue-500"></span>

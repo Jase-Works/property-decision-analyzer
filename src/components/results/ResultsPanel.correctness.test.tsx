@@ -77,7 +77,7 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
   // ---------------------------------------------------------------
   it('C1 fixture#1（liquidity OFF、使用者售價空白、marketData=null）：totals + annualized oracle', () => {
     const result = calculateAnalysis(baseProperty, baseFinancial, baseScenario, null)
-    render(<ResultsPanel result={result} holdingYears={5} />)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     // oracle（本次執行以 calculateAnalysis 驗證）：
     //   sell total = −0.9000762 → "-0.9 萬"；sell 年化 = −0.0902% → "-0.09%"
@@ -95,7 +95,7 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
       { ...baseScenario, userExpectedSellingPrice: 2300 },
       null,
     )
-    render(<ResultsPanel result={result} holdingYears={5} />)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     // oracle：sell total = 843.615 → "843.6"；hold total = 1410.288 → "1,410.3"
     //   sell 年化 = 39.156% → "39.16%"；hold 年化 = 51.766% → "51.77%"
@@ -115,7 +115,7 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
       { ...baseScenario, userExpectedSellingPrice: 2300 },
       null,
     )
-    render(<ResultsPanel result={result} holdingYears={5} />)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     // 左卡報酬恆等式（引擎）：totalReturn = pureProfit + reinvestmentReturn
     //   = (netProceeds − initialInvestment) + reinvestmentReturn。
@@ -134,7 +134,7 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
 
   it('C2 右卡 DOM 對帳：可見回報/成本行加總 = hold-total（排除 principal/mortgage-memo，±0.1 萬）', () => {
     const result = calculateAnalysis(baseProperty, baseFinancial, baseScenario, null)
-    render(<ResultsPanel result={result} holdingYears={5} />)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     // 右卡 totalReturn = 租金 − 持有成本 − 利息 + 未來售價 − 未來交易 − 未來稅 − 剩餘貸款 − 初始投入。
     // principalRepaid 與 totalMortgagePayments 明確「排除」（資產/備忘，非報酬扣除）。
@@ -168,7 +168,7 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
       { ...baseScenario, userExpectedSellingPrice: 2300 },
       null,
     )
-    render(<ResultsPanel result={result} holdingYears={5} />)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     // 展開「如何計算」面板，讀取 sellNow.annualized 的 formula 字串（逐字由引擎而來）。
     const howto = screen.getByTestId('howto-sellnow')
@@ -197,7 +197,7 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
   // ---------------------------------------------------------------
   it('C5 同前向視野：左右卡年化基準皆含「5 年」；左卡 caption 不含「購入至今」', () => {
     const result = calculateAnalysis(baseProperty, baseFinancial, baseScenario, null)
-    render(<ResultsPanel result={result} holdingYears={5} />)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     const leftBasis = screen.getByTestId('sellnow-annualized-basis').textContent ?? ''
     const rightBasis = screen.getByTestId('hold-annualized-basis').textContent ?? ''
@@ -211,5 +211,175 @@ describe('ResultsPanel DOM 正確性（design addendum §5.2 C1/C2/C4/C5）', ()
     const rightN = parseInt(rightBasis.match(/(\d+)\s*年/)![1], 10)
     expect(leftN).toBe(rightN)
     expect(leftN).toBe(5)
+  })
+})
+
+// =================================================================
+// 股市報酬率（D1–D4）— 變現投入股市 line + 左卡對帳 + 連通 + 邊界
+// =================================================================
+describe('股市報酬率：變現投入股市 line + 左卡對帳 + 連通 + 邊界（D3/D4）', () => {
+  // 使用使用者售價 2300（sell total 明顯為正）的 fixture，讓再投資項為正、對帳穩定。
+  const posScenario: ScenarioData = { ...baseScenario, userExpectedSellingPrice: 2300 }
+
+  // ---------------------------------------------------------------
+  // D3 — 新增可見行：變現投入股市 / 純獲利，數值 == 引擎結果（anti-drift）
+  // ---------------------------------------------------------------
+  it('D3 變現投入股市 + 純獲利 兩行存在，且顯示值 == 引擎 sellNow.reinvestmentReturn / pureProfit（1 dp）', () => {
+    const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+
+    const reinvestEl = screen.getByTestId('sellnow-line-reinvestmentReturn')
+    const pureEl = screen.getByTestId('sellnow-line-pureProfit')
+    expect(reinvestEl).toBeTruthy()
+    expect(pureEl).toBeTruthy()
+
+    // 顯示值逐字來自引擎（1 dp 捨入後比對）。
+    expect(parseMoney(reinvestEl.textContent!)).toBeCloseTo(
+      parseFloat(result.sellNow.reinvestmentReturn.toFixed(1)),
+      1,
+    )
+    expect(parseMoney(pureEl.textContent!)).toBeCloseTo(
+      parseFloat(result.sellNow.pureProfit.toFixed(1)),
+      1,
+    )
+  })
+
+  // ---------------------------------------------------------------
+  // D3 — 變現投入股市 == netProceeds × ((1+rate/100)^N − 1)（worked fixture）
+  // ---------------------------------------------------------------
+  it('D3 變現投入股市 == netProceeds × ((1+5%)^5 − 1)（手算 fixture 對照引擎）', () => {
+    const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    const net = result.sellNow.netProceeds
+    const expected = net * ((1 + 5 / 100) ** 5 - 1)
+    // 引擎值與手算公式一致（to the cent）。
+    expect(result.sellNow.reinvestmentReturn).toBeCloseTo(expected, 2)
+  })
+
+  // ---------------------------------------------------------------
+  // D3 — 左卡 DOM 對帳到分：含「變現投入股市」行後，淨收入−初始投入=純獲利；
+  //      純獲利+變現投入股市=總報酬。
+  // ---------------------------------------------------------------
+  it('D3 左卡 DOM 對帳（含變現投入股市行）：淨收入−初始投入=純獲利；純獲利+變現投入股市=總報酬（±0.1 萬）', () => {
+    const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+
+    const net = parseMoney(screen.getByTestId('sellnow-line-netProceeds').textContent!)
+    const init = parseMoney(screen.getByTestId('sellnow-line-initialInvestment').textContent!) // 顯示為負
+    const pure = parseMoney(screen.getByTestId('sellnow-line-pureProfit').textContent!)
+    const reinvest = parseMoney(screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!)
+    const total = parseMoney(screen.getByTestId('sellnow-total').textContent!)
+
+    // 淨收入 − 初始投入 = 純獲利（init 顯示字串已帶負號 → 直接相加）。
+    expect(net + init).toBeCloseTo(pure, 1)
+    // 純獲利 + 變現投入股市 = 總報酬（左卡逐步對帳到 headline）。
+    expect(pure + reinvest).toBeCloseTo(total, 1)
+  })
+
+  // ---------------------------------------------------------------
+  // D1 — 可見文字含「股市報酬率」或「變現投入股市」（relabel 生效）
+  // ---------------------------------------------------------------
+  it('D1 左卡含「變現投入股市」可見文字，且 caption 帶入 alternativeInvestmentReturn 的年報酬 %', () => {
+    const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={7} />)
+
+    // caption 文案「變現投入股市（年報酬 7%，5 年）」逐字可見。
+    expect(screen.getByText(/變現投入股市（年報酬 7%，5 年）/)).toBeTruthy()
+    // 總報酬 caption 也改為「純獲利＋變現投入股市」。
+    expect(screen.getByText(/總報酬（純獲利＋變現投入股市）/)).toBeTruthy()
+  })
+
+  // ---------------------------------------------------------------
+  // D2 — 預設 5% 等價：未動情境 == 既有數字（無聲漂移保護）
+  // ---------------------------------------------------------------
+  it('D2 預設 5% 等價：alternativeInvestmentReturn=5 與既有 oracle 完全一致（無漂移）', () => {
+    // fixture#2 的 oracle（既有 C1 測試）：sell total 843.6、hold total 1410.3。
+    const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    expect(parseMoney(screen.getByTestId('sellnow-total').textContent!)).toBeCloseTo(843.6, 1)
+    expect(parseMoney(screen.getByTestId('hold-total').textContent!)).toBeCloseTo(1410.3, 1)
+  })
+
+  // ---------------------------------------------------------------
+  // D4 — 連通：改變股市報酬率 → 變現投入股市 line / 總報酬 / 年化 / 損益兩平 皆變
+  // ---------------------------------------------------------------
+  it('D4 連通：股市報酬率 5→9 → 變現投入股市↑、總報酬↑、年化↑', () => {
+    const low = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    const high = calculateAnalysis(
+      baseProperty,
+      baseFinancial,
+      { ...posScenario, alternativeInvestmentReturn: 9 },
+      null,
+    )
+    // 引擎層：reinvestment / totalReturn / annualized 皆隨 rate 上升而上升。
+    expect(high.sellNow.reinvestmentReturn).toBeGreaterThan(low.sellNow.reinvestmentReturn)
+    expect(high.sellNow.totalReturn).toBeGreaterThan(low.sellNow.totalReturn)
+    expect(high.sellNow.annualizedReturn).toBeGreaterThan(low.sellNow.annualizedReturn)
+
+    // DOM 層：高 rate 的變現投入股市 line / 總報酬 在畫面上也更大。
+    const { unmount } = render(
+      <ResultsPanel result={low} holdingYears={5} alternativeInvestmentReturn={5} />,
+    )
+    const lowReinvest = parseMoney(screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!)
+    const lowTotal = parseMoney(screen.getByTestId('sellnow-total').textContent!)
+    unmount()
+    render(<ResultsPanel result={high} holdingYears={5} alternativeInvestmentReturn={9} />)
+    const highReinvest = parseMoney(screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!)
+    const highTotal = parseMoney(screen.getByTestId('sellnow-total').textContent!)
+    expect(highReinvest).toBeGreaterThan(lowReinvest)
+    expect(highTotal).toBeGreaterThan(lowTotal)
+  })
+
+  it('D4 連通：股市報酬率影響損益兩平年數（較高 rate → 現在出售線更陡 → 持有更難追上，年數 ≥）', () => {
+    const low = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    const high = calculateAnalysis(
+      baseProperty,
+      baseFinancial,
+      { ...posScenario, alternativeInvestmentReturn: 12 },
+      null,
+    )
+    // 兩者皆有損益兩平年數時，較高 rate 不應使持有更快追上（年數 ≥）。
+    if (low.breakEvenYears !== null && high.breakEvenYears !== null) {
+      expect(high.breakEvenYears).toBeGreaterThanOrEqual(low.breakEvenYears)
+    } else {
+      // 至少其一為 null（30 年內未平衡）也可接受，但不得兩者皆非 null 卻違反單調。
+      expect(true).toBe(true)
+    }
+  })
+
+  // ---------------------------------------------------------------
+  // D2 — 邊界：rate = 0 / 很大 → 無 NaN/Infinity 外洩；0 → 變現投入股市 = 0
+  // ---------------------------------------------------------------
+  it('D2 邊界 rate=0：變現投入股市 == 0，總報酬 == 純獲利，畫面無 NaN/Infinity', () => {
+    const result = calculateAnalysis(
+      baseProperty,
+      baseFinancial,
+      { ...posScenario, alternativeInvestmentReturn: 0 },
+      null,
+    )
+    expect(result.sellNow.reinvestmentReturn).toBeCloseTo(0, 6)
+    expect(result.sellNow.totalReturn).toBeCloseTo(result.sellNow.pureProfit, 6)
+
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={0} />)
+    const reinvestText = screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!
+    const totalText = screen.getByTestId('sellnow-total').textContent!
+    expect(reinvestText).not.toMatch(/NaN|Infinity/)
+    expect(totalText).not.toMatch(/NaN|Infinity/)
+    // 0% → 變現投入股市顯示 0.0 萬。
+    expect(parseMoney(reinvestText)).toBeCloseTo(0, 1)
+  })
+
+  it('D2 邊界 rate=30（上限）：引擎值有限、畫面無 NaN/Infinity', () => {
+    const result = calculateAnalysis(
+      baseProperty,
+      baseFinancial,
+      { ...posScenario, alternativeInvestmentReturn: 30 },
+      null,
+    )
+    expect(Number.isFinite(result.sellNow.reinvestmentReturn)).toBe(true)
+    expect(Number.isFinite(result.sellNow.totalReturn)).toBe(true)
+
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={30} />)
+    expect(screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!).not.toMatch(/NaN|Infinity/)
+    expect(screen.getByTestId('sellnow-total').textContent!).not.toMatch(/NaN|Infinity/)
   })
 })

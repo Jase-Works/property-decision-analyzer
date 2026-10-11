@@ -75,11 +75,11 @@ async function fillBaseline(page: Page) {
   await setByLabel(page, '預期月租金', '30000');
   await setByLabel(page, '空置率', '5');
 
-  // 情境：持有年數 / 房價年增 / 租金年增 / 替代報酬。
+  // 情境：持有年數 / 房價年增 / 租金年增 / 股市報酬率。
   await setByLabel(page, '持有年數', '5');
   await setByLabel(page, '房價年增率', '3');
   await setByLabel(page, '租金年增率', '2');
-  await setByLabel(page, '替代投資報酬率', '5');
+  await setByLabel(page, '股市報酬率', '5');
 }
 
 /** 以 label 文字找到相鄰的 input 並填值（label 與 input 在同一容器 div 內）。 */
@@ -211,15 +211,72 @@ test.describe('Correctness E2E — DOM 一致性（design addendum §5.2 C2/C3/C
     expect(sell1).toBeCloseTo(sell0, 1); // 現在出售不受房價年增率影響
   });
 
-  test('C3 替代投資報酬率 ↑ → sellnow-total ↑', async ({ page }) => {
+  test('C3 股市報酬率 ↑ → sellnow-total ↑', async ({ page }) => {
     await fillBaseline(page);
     await calculate(page);
     const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
 
-    await setByLabel(page, '替代投資報酬率', '9');
+    await setByLabel(page, '股市報酬率', '9');
     await calculate(page);
     const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
     expect(sell1).toBeGreaterThan(sell0);
+  });
+
+  // -------------------------------------------------------------
+  // D3/D4 — 股市報酬率：左卡「變現投入股市」line 存在、連通、UI 層 anti-drift
+  // -------------------------------------------------------------
+  test('D4 股市報酬率 ↑ → 左卡「變現投入股市」line ↑ AND sellnow-total ↑', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    // 變現投入股市 line 在 LEFT 卡存在（D3）。
+    const reinvest0 = money(
+      (await page.getByTestId('sellnow-line-reinvestmentReturn').textContent())!,
+    );
+    const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
+
+    await setByLabel(page, '股市報酬率', '9');
+    await calculate(page);
+    const reinvest1 = money(
+      (await page.getByTestId('sellnow-line-reinvestmentReturn').textContent())!,
+    );
+    const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
+
+    // 連通（D4）：變現投入股市 line AND 總報酬 都隨股市報酬率上升而上升。
+    expect(reinvest1).toBeGreaterThan(reinvest0);
+    expect(sell1).toBeGreaterThan(sell0);
+  });
+
+  test('D3 透明度：左卡「變現投入股市」formula 解析後重算 == 顯示值（UI 層 anti-drift）', async ({ page }) => {
+    await fillBaseline(page);
+    // 設一個使 sell total 明顯為正的使用者售價，讓再投資項為正、數字穩定。
+    await setByLabel(page, '預估目前售價', '2300');
+    await calculate(page);
+
+    const shownReinvest = money(
+      (await page.getByTestId('sellnow-line-reinvestmentReturn').textContent())!,
+    );
+
+    // 展開「如何計算」，讀取 reinvestmentReturn 的 formula 字串（逐字由引擎而來）。
+    const howto = page.getByTestId('howto-sellnow');
+    await howto.getByRole('button', { name: /如何計算/ }).click();
+    const panelText = (await howto.textContent()) ?? '';
+
+    // formula：淨收入 X × ((1 + 股市報酬率 R%)^N − 1) = Z
+    const m = panelText.match(
+      /淨收入\s*([\d,.-]+)\s*×\s*\(\(1\s*\+\s*股市報酬率\s*([\d.]+)%\)\^(\d+)\s*−\s*1\)\s*=\s*([\d,.-]+)/,
+    );
+    expect(m).not.toBeNull();
+    const net = parseFloat(m![1].replace(/,/g, ''));
+    const rate = parseFloat(m![2]);
+    const N = parseInt(m![3], 10);
+    const embedded = parseFloat(m![4].replace(/,/g, ''));
+    const recomputed = net * ((1 + rate / 100) ** N - 1);
+
+    // Anti-drift 核心：formula 內嵌結果（= Z）必與顯示的變現投入股市值逐字相同。
+    expect(embedded).toBeCloseTo(shownReinvest, 1);
+    // 使用者可自行以公式重算（1-dp 捨入帶入可預期小誤差，用寬鬆容差）。
+    expect(recomputed).toBeCloseTo(shownReinvest, 0);
   });
 
   test('C3 持有年數 5→7 → 兩卡皆變且 basis caption 讀「7 年」', async ({ page }) => {
