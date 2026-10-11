@@ -195,6 +195,10 @@ function App() {
       rentGrowthRate: growth.rentGrowthRate,
       liquidity,
       userExpectedSellingPrice, // 預估目前售價（undefined → §5.1 precedence 回退）
+      // 成長率來源（design §5.5）：macro 時引擎在未來售價行附上誠實 what-if 註記
+      // （含 CPI/薪資/人口）。只影響說明文案，不改任何計算數值。
+      growthSource: growth.source,
+      macroAssumptions,
     };
 
     const analysisResult = calculateAnalysis(

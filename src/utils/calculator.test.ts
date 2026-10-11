@@ -1072,3 +1072,214 @@ describe('P3 — annualized basis labeled (Oracle C)', () => {
     expect(copyBlob).toContain('兩者時間基準不同，故指數不同')
   })
 })
+
+// ===========================================
+// FEAT-004 P4 — 公式字串 == 引擎數值（Oracle D）+ 通用 anti-drift + no-NaN 守衛
+// ===========================================
+//
+// design §5 / §7 Oracle D：透明度分解的核心是「反漂移（anti-drift）」——
+// breakdown.lines 的 formula 字串裡代入的數字，必須由引擎自身的 local 透過
+// 共用 formatter f()（＝ ResultsPanel.formatMoney 的 1-dp 萬元捨入）內插而來，
+// 因此「說明」永遠不可能與「計算」漂移。元件只讀 breakdown、不做算術。
+//
+// 解析規則（本檔的 anti-drift 探針）：
+//   - 萬元行（unit==='萬'）：formula 的「最後一個數字 token」（去千分位逗號後）
+//     恰等於 f(line.value) —— 卡片上顯示的最終數字 == 該行 value。
+//   - 右卡 totalFormula 的最後一個數字 == f(holdAndRent.totalReturn)（且 0.01 內）。
+//   - 年化（unit==='%'）行為特例：有限 → formula 含 formatPercentBreakdown(value)
+//     且不含 'NaN'；sentinel（非有限）→ formula 以 '—' 呈現、不得出現 'NaN'/'Infinity'
+//     （對齊 ResultsPanel.formatPercent 的哨兵行為；不納入萬元 token 比對）。
+
+/** 從一段公式字串解析出「最後一個數字」（去除千分位逗號；支援負號/小數）。 */
+function lastNumberInFormula(formula: string): number {
+  const matches = formula.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/g)
+  if (!matches || matches.length === 0) return NaN
+  return parseFloat(matches[matches.length - 1])
+}
+
+/** 從一段公式字串解析出「所有數字」（去除千分位逗號）。 */
+function allNumbersInFormula(formula: string): number[] {
+  const matches = formula.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/g)
+  return matches ? matches.map((m) => parseFloat(m)) : []
+}
+
+/** 重現引擎的萬元 1-dp 格式化後再 parse 回數字（供 toBeCloseTo 比對，避免逗號/位數差異）。 */
+function f1(value: number): number {
+  return parseFloat(
+    value.toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).replace(/,/g, ''),
+  )
+}
+
+describe('P4 — formula string == engine value (Oracle D)', () => {
+  // Oracle D 指定 fixture：流動性 score 0.88 / maxDiscountPct 5 → discountPct 0.6、
+  // discountFactor 0.994；毛價（折價前）1321.0 → estimatedSellingPrice 1321×0.994 = 1313.074
+  // （1-dp 卡片捨入 → 1,313.1）。毛價來源：userExpectedSellingPrice 1321 + marketData null
+  // → source 'user'（§5.1 precedence），故 grossSellingPriceBeforeDiscount === 1321。
+  const liquidityD: LiquidityResolved = {
+    score: 0.88,
+    discountPct: 0.6, // 5 × (1 − 0.88) = 0.6
+    discountFactor: 0.994, // 1 − 0.006
+    transactionCount: 2100,
+    cityDistrictN: 12,
+    transactionYear: 114,
+    applied: true,
+  }
+  // purchaseDate ≈ 5 年前（固定負偏移）→ holdingYears > 0，年化有限（示範 finite 路徑）。
+  const FIVE_YEARS_AGO = new Date(Date.now() - 5 * 365 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10)
+  const propertyD: PropertyData = { ...canonicalProperty, purchaseDate: FIVE_YEARS_AGO }
+  const scenarioD: ScenarioData = {
+    ...canonicalScenario,
+    liquidity: liquidityD,
+    userExpectedSellingPrice: 1321,
+  }
+  const sellNowD = calculateSellNow(propertyD, canonicalFinancial, scenarioD, canonicalMarketData)
+
+  it('預估售價行：formula 的數字 token == 毛價 / 折價% / 預估售價（同一結果物件，不漂移）', () => {
+    const line = sellNowD.breakdown.lines.find(
+      (l) => l.id === 'sellNow.estimatedSellingPrice',
+    )
+    expect(line).toBeDefined()
+    const nums = allNumbersInFormula(line!.formula)
+    // 公式形如：毛價 1,321.0 × (1 − 流動性折價 0.6%) = 1,313.1
+    // → 數字 tokens 依序 = [毛價, 1, 折價%, 預估售價]（"1 −" 的 1 為公式常量）。
+    expect(nums).toContain(1) // (1 − …) 常量
+    // 毛價（折價前）== grossSellingPriceBeforeDiscount == 1321.0
+    expect(nums).toContain(f1(sellNowD.grossSellingPriceBeforeDiscount!))
+    expect(sellNowD.grossSellingPriceBeforeDiscount).toBeCloseTo(1321.0, 6)
+    // 折價% == appliedLiquidityDiscountPct == 0.6
+    expect(nums).toContain(sellNowD.appliedLiquidityDiscountPct!)
+    expect(sellNowD.appliedLiquidityDiscountPct).toBeCloseTo(0.6, 6)
+    // 最後一個 token（= 預估售價）== f(estimatedSellingPrice) == 1313.1（1-dp）
+    expect(lastNumberInFormula(line!.formula)).toBeCloseTo(f1(sellNowD.estimatedSellingPrice), 6)
+    expect(sellNowD.estimatedSellingPrice).toBeCloseTo(1313.074, 2)
+  })
+
+  it('Oracle D 具體值：discountPct = 5·(1−0.88) = 0.6、estimatedSellingPrice = 1321×0.994 = 1313.1（1-dp）', () => {
+    expect(f1(sellNowD.estimatedSellingPrice)).toBeCloseTo(1313.1, 6)
+  })
+
+  // 通用 anti-drift：對兩張卡的每一行（萬元行），formula 的最後一個數字 == f(line.value)。
+  const canonicalSellNow = calculateSellNow(
+    canonicalProperty,
+    canonicalFinancial,
+    canonicalScenario,
+    canonicalMarketData,
+  )
+  const canonicalHold = calculateHoldAndRent(
+    canonicalProperty,
+    canonicalFinancial,
+    canonicalScenario,
+    canonicalMarketData,
+  )
+
+  it('通用 anti-drift（LEFT 萬元行）：每行 formula 末尾數字 == f(line.value)', () => {
+    for (const line of canonicalSellNow.breakdown.lines) {
+      if (line.unit !== '萬') continue
+      expect(lastNumberInFormula(line.formula)).toBeCloseTo(f1(line.value), 6)
+    }
+  })
+
+  it('通用 anti-drift（RIGHT 萬元行）：每行 formula 末尾數字 == f(line.value)', () => {
+    for (const line of canonicalHold.breakdown.lines) {
+      if (line.unit !== '萬') continue
+      expect(lastNumberInFormula(line.formula)).toBeCloseTo(f1(line.value), 6)
+    }
+  })
+
+  // totalFormula 的 anti-drift 鎖定分兩層（避免把「1-dp 顯示捨入」誤當成「漂移」）：
+  //   (a) 字串末尾數字 == f(totalReturn)（＝卡片 headline 的顯示值）→ 說明與卡片同步、永不漂移；
+  //   (b) formula 內「代入的各行 full-precision 值」加總還原 == totalReturn（0.01 內）→ 公式邏輯正確。
+  //       (b) 用的是行 value（全精度），不是被 1-dp 捨入的字串 token，故可達 0.01。
+  it('RIGHT totalFormula 末尾數字 == f(totalReturn)（顯示同步），且各行 value 加總還原 totalReturn 於 0.01 內', () => {
+    const last = lastNumberInFormula(canonicalHold.breakdown.totalFormula)
+    expect(last).toBeCloseTo(f1(canonicalHold.totalReturn), 6)
+    // 代入的 full-precision 行值（Oracle-B 恆等式）還原 headline：
+    const get = (id: string) =>
+      canonicalHold.breakdown.lines.find((l) => l.id === id)!.value
+    const reconstructed =
+      get('hold.totalRentalIncome') -
+      get('hold.totalHoldingCosts') -
+      get('hold.totalInterestPaid') +
+      (get('hold.futureSellingPrice') -
+        get('hold.futureTransactionCosts') -
+        get('hold.futureCapitalGainsTax') -
+        get('hold.remainingLoan')) -
+      get('hold.initialInvestment')
+    expect(Math.abs(reconstructed - canonicalHold.totalReturn)).toBeLessThanOrEqual(0.01)
+  })
+
+  it('LEFT totalFormula 末尾數字 == f(totalReturn)（顯示同步），且 純獲利+再投資 還原 totalReturn 於 0.01 內', () => {
+    const last = lastNumberInFormula(canonicalSellNow.breakdown.totalFormula)
+    expect(last).toBeCloseTo(f1(canonicalSellNow.totalReturn), 6)
+    const get = (id: string) =>
+      canonicalSellNow.breakdown.lines.find((l) => l.id === id)!.value
+    const reconstructed = get('sellNow.pureProfit') + get('sellNow.reinvestmentReturn')
+    expect(Math.abs(reconstructed - canonicalSellNow.totalReturn)).toBeLessThanOrEqual(0.01)
+  })
+
+  // 年化行（unit==='%'）：FEAT-004 在兩卡各補 design §5.5 #11/#12 的年化行。
+  it('年化行存在於兩卡且 unit===%，有限時 formula 含百分比且不含 NaN', () => {
+    const leftAnn = sellNowD.breakdown.lines.find((l) => l.id === 'sellNow.annualized')
+    const rightAnn = canonicalHold.breakdown.lines.find((l) => l.id === 'hold.annualized')
+    expect(leftAnn).toBeDefined()
+    expect(rightAnn).toBeDefined()
+    expect(leftAnn!.unit).toBe('%')
+    expect(rightAnn!.unit).toBe('%')
+    // sellNowD 的年化有限（holdingYears≈5）→ 公式含 toFixed(2)% 且不得出現 NaN/Infinity。
+    expect(Number.isFinite(leftAnn!.value)).toBe(true)
+    expect(leftAnn!.formula).toContain(`${leftAnn!.value.toFixed(2)}%`)
+    expect(leftAnn!.formula).not.toContain('NaN')
+    expect(leftAnn!.formula).not.toContain('Infinity')
+    // 右卡（canonical, holdingPeriodYears=5）年化亦有限。
+    expect(Number.isFinite(rightAnn!.value)).toBe(true)
+    expect(rightAnn!.formula).toContain(`${rightAnn!.value.toFixed(2)}%`)
+  })
+
+  // no-NaN / Infinity 守衛：canonical fixture 下所有萬元行 value 與 totalReturn /
+  // annualizationYears 皆有限；年化（%）行在 sentinel 時以 '—' 呈現、不得外洩 NaN。
+  it('no-NaN/Infinity 守衛：canonical 萬元行 value、totalReturn、annualizationYears 皆有限', () => {
+    for (const line of [...canonicalSellNow.breakdown.lines, ...canonicalHold.breakdown.lines]) {
+      if (line.unit !== '萬') continue
+      expect(Number.isFinite(line.value)).toBe(true)
+    }
+    expect(Number.isFinite(canonicalSellNow.totalReturn)).toBe(true)
+    expect(Number.isFinite(canonicalHold.totalReturn)).toBe(true)
+    expect(Number.isFinite(canonicalSellNow.annualizationYears)).toBe(true)
+    expect(Number.isFinite(canonicalHold.annualizationYears)).toBe(true)
+  })
+
+  it('年化 sentinel 路徑：canonical sell-now（holdingYears=0）年化非有限 → formula 以 — 呈現、不外洩 NaN', () => {
+    // canonical purchaseDate = 未來日 → holdingYears=0 → annualizationYears=0 → 年化 sentinel。
+    const leftAnn = canonicalSellNow.breakdown.lines.find((l) => l.id === 'sellNow.annualized')
+    expect(leftAnn).toBeDefined()
+    expect(Number.isFinite(leftAnn!.value)).toBe(false) // sentinel（NaN）
+    expect(leftAnn!.formula).toContain('—')
+    expect(leftAnn!.formula).not.toContain('NaN')
+    expect(leftAnn!.formula).not.toContain('Infinity')
+  })
+
+  // macro 來源註記（design §5.5）：右卡 futureSellingPrice 行在 growthSource==='macro'
+  // 時附上「由總體情境假設模型推得（CPI/薪資/人口；手調 what-if，非預測）」。
+  it('macro 來源註記：growthSource=macro 時右卡未來售價行帶 what-if 模型註記；manual/未指定時無', () => {
+    const macroScenario: ScenarioData = {
+      ...canonicalScenario,
+      growthSource: 'macro',
+      macroAssumptions: { cpiGrowthRate: 2.0, salaryGrowthRate: 2.5, populationGrowthRate: -0.3 },
+    }
+    const holdMacro = calculateHoldAndRent(
+      canonicalProperty,
+      canonicalFinancial,
+      macroScenario,
+      canonicalMarketData,
+    )
+    const lineMacro = holdMacro.breakdown.lines.find((l) => l.id === 'hold.futureSellingPrice')
+    expect(lineMacro!.note).toBeDefined()
+    expect(lineMacro!.note).toContain('總體情境假設模型')
+    expect(lineMacro!.note).toContain('非預測')
+    // manual（canonical 未設 growthSource）→ 不附 macro 註記（不得誤導）。
+    const lineManual = canonicalHold.breakdown.lines.find((l) => l.id === 'hold.futureSellingPrice')
+    expect(lineManual!.note ?? '').not.toContain('總體情境假設模型')
+  })
+})

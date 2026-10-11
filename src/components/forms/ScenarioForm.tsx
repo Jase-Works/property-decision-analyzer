@@ -12,6 +12,7 @@ import type {
 } from '../../types';
 import type { MacroAssumptions } from '../../types/prediction';
 import { LIQUIDITY_DISCOUNT } from '../../utils/liquidity';
+import { resolveGrowthRates } from '../../utils/predictor';
 
 interface ScenarioFormProps {
   data: ScenarioData;
@@ -57,10 +58,25 @@ export function ScenarioForm({
   onUserPriceChange,
   resolvedPriceSource,
   mcpDerivedPrice,
+  growthMode = 'manual',
+  onGrowthModeChange,
+  macroAssumptions,
 }: ScenarioFormProps) {
   const handleChange = (field: keyof ScenarioData, value: number) => {
     onChange({ ...data, [field]: value });
   };
+
+  // 成長率來源 readout（design §1.4 / §5.5）：切到 macro 時，用與引擎相同的
+  // resolveGrowthRates（SSOT）推得實際採用的 房價/租金 年增率，顯示回使用者，
+  // 讓「切換後 headline 會變」透明可見（手調 what-if，非預測）。macro 假設缺省時不顯示。
+  const resolvedGrowth =
+    growthMode === 'macro' && macroAssumptions
+      ? resolveGrowthRates(
+          'macro',
+          { priceGrowthRate: data.priceGrowthRate, rentGrowthRate: data.rentGrowthRate },
+          macroAssumptions,
+        )
+      : null;
 
   // 格式化市場 YoY 顯示
   const formatYoY = (value: number | undefined) => {
@@ -102,6 +118,49 @@ export function ScenarioForm({
         {/* 市場預測 */}
         <div>
           <h3 className="text-sm font-medium text-gray-600 mb-3 pb-2 border-b">市場預測</h3>
+
+          {/* 成長率來源切換（design §1.4 / §5.5 / 連通矩陣 #15）：manual vs macro。
+              onGrowthModeChange 存在才顯示（App 已下傳）。預設 manual → 重現既有基準。 */}
+          {onGrowthModeChange && (
+            <div className="mb-4 p-3 bg-indigo-50 border border-indigo-200 rounded-lg">
+              <label className="block text-sm font-medium text-gray-800 mb-2">成長率來源</label>
+              <div className="inline-flex rounded-lg border border-indigo-300 overflow-hidden" role="group" aria-label="成長率來源">
+                <button
+                  type="button"
+                  aria-pressed={growthMode === 'manual'}
+                  onClick={() => onGrowthModeChange('manual')}
+                  className={`px-3 py-1.5 text-sm transition-colors ${
+                    growthMode === 'manual'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white text-indigo-700 hover:bg-indigo-100'
+                  }`}
+                >
+                  我自己輸入
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={growthMode === 'macro'}
+                  onClick={() => onGrowthModeChange('macro')}
+                  className={`px-3 py-1.5 text-sm transition-colors border-l border-indigo-300 ${
+                    growthMode === 'macro'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white text-indigo-700 hover:bg-indigo-100'
+                  }`}
+                >
+                  用總體情境假設模型 (CPI/薪資/人口)
+                </button>
+              </div>
+              <p className="text-xs text-gray-500 mt-2">
+                切換到情境假設模型後，房價/租金年增率將由總體假設推算（手調 what-if，非預測）
+              </p>
+              {resolvedGrowth && (
+                <p className="text-xs text-indigo-700 mt-1 font-medium">
+                  模型推得 房價 {resolvedGrowth.priceGrowthRate.toFixed(1)}%/年、租金 {resolvedGrowth.rentGrowthRate.toFixed(1)}%/年
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* 房價年增率 */}
             <div>
@@ -170,6 +229,11 @@ export function ScenarioForm({
               />
               <p className="text-xs text-gray-500 mt-1">
                 台灣長期平均約 1-2%
+              </p>
+              {/* 連通矩陣 #13（design §6）：通膨率目前未直接進入試算，誠實標示為參考用，
+                  不假裝連通（房價/租金年增率才是驅動值）。 */}
+              <p className="text-xs text-amber-600 mt-0.5">
+                此欄目前僅供參考，未直接進入試算（房價/租金年增率才是驅動值）
               </p>
             </div>
 

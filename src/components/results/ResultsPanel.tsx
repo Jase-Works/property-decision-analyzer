@@ -3,12 +3,106 @@
  * 顯示「現在出售」vs「持有出租」兩種情境的財務分析結果
  */
 
-import type { AnalysisResult } from '../../types';
-import { ArrowRight, Building, Wallet, Calculator } from 'lucide-react';
+import { useState } from 'react';
+import type { AnalysisResult, CardBreakdown, FormulaLine } from '../../types';
+import { ArrowRight, Building, Wallet, Calculator, Info, ChevronDown } from 'lucide-react';
 
 interface ResultsPanelProps {
   result: AnalysisResult | null;
   holdingYears: number;
+}
+
+/**
+ * 單行 Info 展開器（design §5.3）：一個可鍵盤聚焦的按鈕，控制一個 aria 面板，
+ * 揭露該行的 formula（+ note）。純顯示：只 render 傳入的 line，元件不做任何算術。
+ * line 來源為引擎 breakdown.lines（anti-drift：字串由引擎自身 local 內插）。
+ */
+function LineInfo({ line }: { line?: FormulaLine }) {
+  const [open, setOpen] = useState(false);
+  if (!line) return null;
+  const panelId = `line-info-${line.id}`;
+  return (
+    <span className="inline-flex flex-col items-end">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={`${line.label} 計算說明`}
+        onClick={() => setOpen((v) => !v)}
+        className="text-gray-400 hover:text-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-400 rounded"
+      >
+        <Info className="w-3.5 h-3.5" />
+      </button>
+      {open && (
+        <span
+          id={panelId}
+          role="region"
+          className="mt-1 block max-w-[22rem] text-[10px] text-gray-500 bg-gray-50 border border-gray-200 rounded px-2 py-1 text-right"
+        >
+          <span className="block whitespace-pre-wrap break-words">{line.formula}</span>
+          {line.note && <span className="block mt-0.5 text-gray-400">{line.note}</span>}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * 每張卡片的「如何計算 / 計算明細」區塊（design §5.3）：可收合，依序列出
+ * breakdown.lines 的 formula（+ note），再列 totalFormula，最後列出 §5.3 的
+ * 易誤讀規則。全部只讀引擎 breakdown（元件不做任何算術 → anti-drift）。
+ *
+ * extraNotes：卡片專屬的額外規則（如左卡兩視野註記，直接讀引擎字串傳入）。
+ */
+function CardHowToCalc({
+  breakdown,
+  rules,
+}: {
+  breakdown: CardBreakdown;
+  rules: string[];
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-3 border-t border-gray-200 pt-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-400 rounded"
+      >
+        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        如何計算 / 計算明細
+      </button>
+      {open && (
+        <div className="mt-2 space-y-1 text-[11px] text-gray-600">
+          <ol className="space-y-1 list-decimal list-inside">
+            {breakdown.lines.map((l) => (
+              <li key={l.id} className="break-words">
+                <span className="text-gray-700">{l.label}：</span>
+                <span className="text-gray-500">{l.formula}</span>
+                {l.note && <span className="block ml-4 text-gray-400">※ {l.note}</span>}
+              </li>
+            ))}
+          </ol>
+          <p className="pt-1 font-medium text-gray-700 break-words">
+            總報酬：{breakdown.totalFormula}
+          </p>
+          {rules.length > 0 && (
+            <ul className="pt-1 space-y-0.5 text-gray-400 list-disc list-inside">
+              {rules.map((r, i) => (
+                <li key={i}>{r}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 從 breakdown 取出指定 id 的行（供 LineInfo 讀取；找不到回 undefined → 不 render）。 */
+function lineOf(breakdown: CardBreakdown, id: string): FormulaLine | undefined {
+  return breakdown.lines.find((l) => l.id === id);
 }
 
 export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
@@ -70,8 +164,11 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
           </div>
           
           <div className="space-y-3">
-            <div className="flex justify-between">
-              <span className="text-gray-600">預估售價</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                預估售價
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.estimatedSellingPrice')} />
+              </span>
               <span className="font-medium">{formatMoney(sellNow.estimatedSellingPrice)} 萬</span>
             </div>
             {sellNow.appliedLiquidityDiscountPct !== undefined && sellNow.appliedLiquidityDiscountPct > 0 && (
@@ -80,21 +177,33 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                 <span className="text-amber-700 text-sm">（已反映於預估售價）</span>
               </div>
             )}
-            <div className="flex justify-between">
-              <span className="text-gray-600">交易成本</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                交易成本
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.transactionCosts')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(sellNow.transactionCosts)} 萬</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">清償貸款</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                清償貸款
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.remainingLoan')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(sellNow.remainingLoan)} 萬</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">房地合一稅</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                房地合一稅
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.capitalGainsTax')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(sellNow.capitalGainsTax)} 萬</span>
             </div>
             <div className="pt-3 border-t border-gray-200">
-              <div className="flex justify-between">
-                <span className="text-gray-900 font-medium">淨收入（賣房後現金）</span>
+              <div className="flex justify-between items-start">
+                <span className="text-gray-900 font-medium flex items-center gap-1">
+                  淨收入（賣房後現金）
+                  <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.netProceeds')} />
+                </span>
                 <span className="text-xl font-bold text-gray-900">{formatMoney(sellNow.netProceeds)} 萬</span>
               </div>
             </div>
@@ -130,6 +239,18 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                 ) : null;
               })()}
             </div>
+            {/* design §5.3：每卡「如何計算」明細，只讀引擎 breakdown（元件不做算術）。
+                易誤讀規則含左卡兩視野註記（逐字讀引擎 reinvestmentReturn.note）。 */}
+            <CardHowToCalc
+              breakdown={sellNow.breakdown}
+              rules={[
+                '房貸只有「利息」計入報酬；本金償還轉為資產（售屋時從剩餘貸款扣除）',
+                `年化以「購入至今 ${sellNow.annualizationYears.toFixed(1)} 年」計`,
+                sellNow.breakdown.lines.find((l) => l.id === 'sellNow.reinvestmentReturn')?.note ?? '',
+                '流動性折價為假設，可於上方調整或關閉；高流動性區折價趨近 0%',
+                '現在出售以「今天售價」計、不套成長率；持有情境才套房價年增率',
+              ].filter((r) => r.length > 0)}
+            />
           </div>
         </div>
 
@@ -148,22 +269,34 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
           </div>
           
           <div className="space-y-3">
-            <div className="flex justify-between">
-              <span className="text-gray-600">累計租金收入</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                累計租金收入
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.totalRentalIncome')} />
+              </span>
               <span className="font-medium text-green-600">+{formatMoney(holdAndRent.totalRentalIncome)} 萬</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">累計持有成本</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                累計持有成本
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.totalHoldingCosts')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.totalHoldingCosts)} 萬</span>
             </div>
             {/* FEAT-002（design §3）：房貸拆成「利息（計入報酬）」+「本金償還（不計入報酬）」，
                 使可見扣除行加總恰等於下方 totalReturn。數值全部直接讀引擎結果，元件不做算術。 */}
-            <div className="flex justify-between">
-              <span className="text-gray-600">累計利息支出</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                累計利息支出
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.totalInterestPaid')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.totalInterestPaid)} 萬</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-700">累計本金償還</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-700 flex items-center gap-1">
+                累計本金償還
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.principalRepaid')} />
+              </span>
               <span className="font-medium text-gray-700">-{formatMoney(holdAndRent.principalRepaid)} 萬</span>
             </div>
             <p className="text-[10px] text-gray-400 -mt-2">
@@ -178,8 +311,11 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               僅供參考，不計入下方總報酬；其中本金已轉為資產
             </p>
             <div className="pt-3 border-t border-gray-200">
-              <div className="flex justify-between">
-                <span className="text-gray-600">預估未來售價</span>
+              <div className="flex justify-between items-start">
+                <span className="text-gray-600 flex items-center gap-1">
+                  預估未來售價
+                  <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.futureSellingPrice')} />
+                </span>
                 <span className="font-medium">{formatMoney(holdAndRent.futureSellingPrice)} 萬</span>
               </div>
             </div>
@@ -189,16 +325,25 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                 <span className="text-amber-700 text-sm">（已反映於預估未來售價）</span>
               </div>
             )}
-            <div className="flex justify-between">
-              <span className="text-gray-600">未來交易成本</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                未來交易成本
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.futureTransactionCosts')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.futureTransactionCosts)} 萬</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">房地合一稅（{holdingYears}年後）</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                房地合一稅（{holdingYears}年後）
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.futureCapitalGainsTax')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.futureCapitalGainsTax)} 萬</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">清償剩餘貸款</span>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                清償剩餘貸款
+                <LineInfo line={lineOf(holdAndRent.breakdown, 'hold.remainingLoan')} />
+              </span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.remainingLoan)} 萬</span>
             </div>
             <div className="flex justify-between bg-red-50 -mx-6 px-6 py-2">
@@ -222,7 +367,27 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
                   ⚠️ 短期槓桿年化易放大，長期較具參考性
                 </p>
               )}
+              {/* design §5.5：growthSource==='macro' 時，逐字 render 引擎未來售價行的
+                  macro what-if 註記（含 CPI/薪資/人口；非預測）。manual → 引擎未附 → 不顯示。 */}
+              {(() => {
+                const macroNote = holdAndRent.breakdown.lines.find(
+                  (l) => l.id === 'hold.futureSellingPrice',
+                )?.note;
+                return macroNote ? (
+                  <p className="text-[10px] text-gray-400 mt-1">{macroNote}</p>
+                ) : null;
+              })()}
             </div>
+            {/* design §5.3：每卡「如何計算」明細，只讀引擎 breakdown（元件不做算術）。 */}
+            <CardHowToCalc
+              breakdown={holdAndRent.breakdown}
+              rules={[
+                '房貸只有「利息」計入報酬；本金償還轉為資產（售屋時從剩餘貸款扣除）',
+                `年化以「持有 ${holdAndRent.annualizationYears} 年」計`,
+                '流動性折價為假設，可於上方調整或關閉；高流動性區折價趨近 0%',
+                '持有情境以「今日售價 × (1+房價年增率)^年數」成長後，再套流動性折價',
+              ]}
+            />
           </div>
         </div>
       </div>

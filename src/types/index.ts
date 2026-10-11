@@ -2,6 +2,8 @@
  * 房產持有決策分析器 - TypeScript 類型定義
  */
 
+import type { MacroAssumptions } from './prediction';
+
 // ===========================================
 // 房產資料
 // ===========================================
@@ -67,6 +69,19 @@ export interface ScenarioData {
    * 未提供（undefined / <=0）時，引擎依 §5.1 precedence（MCP → 成長率公式）回退。
    */
   userExpectedSellingPrice?: number;
+  /**
+   * 成長率來源（design §5.5；可選）。由 App.handleCalculate 依 growthMode 設定：
+   *   - 'macro'：房價/租金年增率由總體情境假設 what-if 模型推得（手調，非預測）。
+   *     引擎會在「預估未來售價」行附上誠實註記（含 CPI/薪資/人口；見 macroAssumptions）。
+   *   - 'manual' / undefined：使用者手調，不附 macro 註記（預設；避免誤導）。
+   * 僅影響 breakdown 的「說明文案」，不改變任何計算數值（既有 oracle 不受影響）。
+   */
+  growthSource?: 'manual' | 'macro';
+  /**
+   * macro 來源的總體假設（可選，供 growthSource==='macro' 時在未來售價行揭露
+   * CPI/薪資/人口 數值）。不參與計算，只用於誠實標示（§1.5）。
+   */
+  macroAssumptions?: MacroAssumptions;
 }
 
 // ===========================================

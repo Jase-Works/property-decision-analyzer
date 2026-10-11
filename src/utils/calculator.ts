@@ -33,6 +33,20 @@ export function formatMoneyBreakdown(value: number, decimals: number = 1): strin
 /** 內部簡寫：萬元 1 dp 格式化（供引擎建構 breakdown 公式字串）。 */
 const f = (v: number): string => formatMoneyBreakdown(v);
 
+/**
+ * 共用百分比格式化（供年化行等 % 數值），與 ResultsPanel.formatPercent 完全一致：
+ * 有限 → `${value.toFixed(2)}%`；非有限（NaN / Infinity，即年化 sentinel）→ '—'。
+ *
+ * 透明度分解（design §5.5 #11/#12）要求：年化行公式字串裡的百分比，必須用與卡片
+ * 相同的格式化規則，才不會出現 'NaN%' / 'Infinity%'；sentinel 時字串直接呈現 '—'
+ * （元件逐字 render，不另行判斷），確保說明與卡片一致、且不外洩哨兵值。
+ */
+export function formatPercentBreakdown(value: number): string {
+  return Number.isFinite(value) ? `${value.toFixed(2)}%` : '—';
+}
+/** 內部簡寫：百分比格式化（供引擎建構年化行公式字串）。 */
+const fp = (v: number): string => formatPercentBreakdown(v);
+
 // ===========================================
 // 常數設定
 // ===========================================
@@ -407,6 +421,18 @@ export function calculateSellNow(
       // design §4.2 / MED-1：左卡兩視野註記（再投資以持有情境年數複利；年化以購入至今計）。
       note: `再投資以持有情境年數 ${scenario.holdingPeriodYears} 年複利（與右卡同視野）；年化則以購入至今 ${f(annualizationYears)} 年為基準（兩者時間基準不同，故指數不同）。`,
     },
+    // design §5.5 #11（年化，unit '%'）：公式字串用與卡片相同的 fp()（非有限→'—'），
+    // 代入的 initialInvestment/totalReturn/annualizationYears 皆為本函數自身 local（不漂移）。
+    {
+      id: 'sellNow.annualized',
+      label: '年化報酬率',
+      value: annualizedReturn,
+      unit: '%',
+      formula: `((初始 ${f(initialInvestment)} + 總報酬 ${f(totalReturn)}) / 初始 ${f(initialInvestment)})^(1/${f(annualizationYears)}) − 1 = ${fp(annualizedReturn)}（以購入至今 ${f(annualizationYears)} 年計）`,
+      // design §4.2 / MED-1：年化的 1/{annualizationYears}（購入至今）與再投資的 ^{holdingPeriodYears}
+      // （持有情境）時間基準不同，故兩指數不同。sentinel（持有 0 年等）時年化顯示 '—'。
+      note: `此處指數為 1/${f(annualizationYears)}（購入至今），與上方再投資的 ^${scenario.holdingPeriodYears}（持有情境）時間基準不同，故兩者時間基準不同，故指數不同。`,
+    },
   ];
   const breakdown: CardBreakdown = {
     lines,
@@ -534,8 +560,22 @@ export function calculateHoldAndRent(
   // 年化基準年數（design §4）：持有出租以「情境持有年數」為基準。
   const annualizationYears = years;
 
+  // macro 來源註記（design §5.5）：growthSource==='macro' 時，在未來售價行誠實揭露
+  // 房價年增率由總體情境假設 what-if 模型推得（含 CPI/薪資/人口；手調 what-if，非預測）。
+  // manual / 未指定 → undefined（不附註記，避免誤導）。只影響文案、不改任何數值。
+  const macroGrowthNote: string | undefined =
+    scenario.growthSource === 'macro'
+      ? (() => {
+          const m = scenario.macroAssumptions;
+          const macroPart = m
+            ? `（CPI ${m.cpiGrowthRate}%、薪資 ${m.salaryGrowthRate}%、人口 ${m.populationGrowthRate}%；手調 what-if，非預測）`
+            : '（手調 what-if，非預測）';
+          return `房價年增率 ${scenario.priceGrowthRate}% 由總體情境假設模型推得${macroPart}`;
+        })()
+      : undefined;
+
   // 透明度分解（design §5；FEAT-001 建立核心行與總公式，字串數字取自上方 local，
-  // 與計算同源、不另行重算 → 不漂移。P2 利息/本金拆行與 UI expander 於 FEAT-002/004 擴充）。
+  // 與計算同源、不另行重算 → 不漂移。P2 利息/本金拆行、FEAT-004 年化行與 macro 註記）。
   const lines: FormulaLine[] = [
     {
       id: 'hold.totalRentalIncome',
@@ -573,6 +613,9 @@ export function calculateHoldAndRent(
       value: futureSellingPrice,
       unit: '萬',
       formula: `今日售價 ${f(currentPrice)} × (1 + 房價年增率 ${scenario.priceGrowthRate}%)^${years} × (1 − 流動性折價 ${appliedLiquidityDiscountPct}%) = ${f(futureSellingPrice)}`,
+      // design §5.5：growthSource==='macro' 時誠實標示房價年增率由總體情境假設 what-if
+      // 模型推得（含 CPI/薪資/人口；手調 what-if，非預測）。manual/未指定 → 不附註記。
+      note: macroGrowthNote,
     },
     {
       id: 'hold.futureTransactionCosts',
@@ -601,6 +644,15 @@ export function calculateHoldAndRent(
       value: initialInvestment,
       unit: '萬',
       formula: `購入價 ${f(property.purchasePrice)} − 貸款 ${f(financial.loanAmount)} = ${f(initialInvestment)}`,
+    },
+    // design §5.5 #12（年化，unit '%'）：公式字串用與卡片相同的 fp()（非有限→'—'），
+    // 代入的 initialInvestment/totalReturn/years 皆為本函數自身 local（不漂移）。
+    {
+      id: 'hold.annualized',
+      label: '年化報酬率',
+      value: annualizedReturn,
+      unit: '%',
+      formula: `((初始 ${f(initialInvestment)} + 總報酬 ${f(totalReturn)}) / 初始 ${f(initialInvestment)})^(1/${years}) − 1 = ${fp(annualizedReturn)}（以持有 ${years} 年計）`,
     },
   ];
   const breakdown: CardBreakdown = {
