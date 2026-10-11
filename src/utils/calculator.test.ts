@@ -18,6 +18,11 @@ import {
   calculateBreakEvenYears,
   generateYearlyProjections,
   sellNowTrajectory,
+  calculateAnalysis,
+  sellEndWealth,
+  holdEndWealth,
+  decideRecommendation,
+  NEUTRAL_BAND_WAN,
 } from './calculator'
 import { resolveGrowthRates, getScenarioAssumptions } from './predictor'
 import type {
@@ -1343,5 +1348,307 @@ describe('FEAT-A1 — 單一前向視野年化（design addendum §0/§1）', ()
     expect(sell.annualizationYears).toBe(0)
     expect(Number.isFinite(sell.totalReturn)).toBe(true)
     expect(Number.isFinite(sell.netProceeds)).toBe(true)
+  })
+})
+
+// ===========================================
+// FEAT-001 — END-WEALTH identity + reconciliation（design §1.1/§1.3/§1.4/§2）
+// ===========================================
+//
+// 核心修正：headline 從 totalReturn 升級為「期末總財富（end-wealth）」。
+//   SELL 期末財富 = netProceeds × (1 + 股市報酬率/100)^N       （design §1.3）
+//   HOLD 期末財富(V1) = initialInvestment + holdAndRent.totalReturn（design §1.4）
+// 關鍵恆等式（design §1.1，design-review 已驗證）：
+//   SELL 期末財富 === initialInvestment + sellNow.totalReturn
+//   HOLD 期末財富(V1) === initialInvestment + holdAndRent.totalReturn
+//
+// Oracle fixture = design §2 worked example：購入 1321 / 貸款 1000 →
+//   initialInvestment 321；N=5；股市報酬率 5%；房價年增率 −2%；租金年增率 0%；
+//   流動性折價 0.5882352941176472%；holdingYears ≈ 3.6（purchaseDate 固定負偏移）。
+//
+// 恆等式為「全精度」主 oracle（6 dp，無條件成立）；design §2 的 503.5 / 437.7 /
+// 9.4% / 6.4% 為「逐項四捨五入後手算」的螢幕值（msg-8），與引擎全精度複算相差
+// 約 ≤ 1 萬（display-rounding drift，design §2.2 已說明以引擎全精度為準、顯示層容
+// 差）。故絕對值以 design 值 ±1.5 萬的方向性區間鎖定（不假裝 1-dp 精度），
+// 恆等式與 CAGR 方向則嚴格鎖定。
+
+/** design §2 fixture：使 holdingYears ≈ 3.6（固定負偏移，與執行時刻無關）。 */
+const DESIGN2_PURCHASE_DATE = new Date(Date.now() - 3.6 * 365 * 24 * 60 * 60 * 1000)
+  .toISOString()
+  .slice(0, 10)
+
+const design2Property: PropertyData = {
+  propertyType: 'existing',
+  city: '台北市',
+  district: '大安區',
+  area: 30,
+  purchasePrice: 1321,
+  purchaseDate: DESIGN2_PURCHASE_DATE,
+}
+
+const design2Financial: FinancialData = {
+  loanAmount: 1000,
+  loanInterestRate: 3.0,
+  loanTerm: 20,
+  monthlyManagementFee: 2250, // → 27,000 元/年 = 2.7 萬/年（design §2.2 持有成本）
+  annualPropertyTax: 0,
+  annualLandTax: 0,
+  annualInsurance: 0,
+  expectedMonthlyRent: 15000, // → 有效年租 15000×12×0.8/10000 = 14.4 萬/年 → 5 年 72.0（design §2.2）
+  vacancyRate: 20,
+}
+
+/** design §2 流動性折價 0.5882352941176472%（毛價先折、成本與稅之前）。 */
+const DESIGN2_DISCOUNT_PCT = 0.5882352941176472
+const design2Liquidity: LiquidityResolved = {
+  score: 0,
+  discountPct: DESIGN2_DISCOUNT_PCT,
+  discountFactor: 1 - DESIGN2_DISCOUNT_PCT / 100,
+  transactionCount: 100,
+  cityDistrictN: 12,
+  transactionYear: 114,
+  applied: true,
+}
+
+const design2Scenario: ScenarioData = {
+  holdingPeriodYears: 5,
+  priceGrowthRate: -2,
+  rentGrowthRate: 0,
+  inflationRate: 2,
+  alternativeInvestmentReturn: 5,
+  liquidity: design2Liquidity,
+}
+
+describe('END-WEALTH identity + reconciliation（design §1.1/§2）', () => {
+  const sellNow = calculateSellNow(
+    design2Property,
+    design2Financial,
+    design2Scenario,
+    null,
+  )
+  const holdAndRent = calculateHoldAndRent(
+    design2Property,
+    design2Financial,
+    design2Scenario,
+    null,
+  )
+  const initialInvestment = design2Property.purchasePrice - design2Financial.loanAmount // 321
+
+  it('initialInvestment === 頭期款 321', () => {
+    expect(initialInvestment).toBe(321)
+    expect(sellNow.initialInvestment).toBe(321)
+  })
+
+  it('SELL 恆等式：sellEndWealth.endWealth === initialInvestment + sellNow.totalReturn（6 dp）', () => {
+    const ew = sellEndWealth(sellNow, design2Scenario.alternativeInvestmentReturn, 5)
+    expect(ew.endWealth).toBeCloseTo(initialInvestment + sellNow.totalReturn, 6)
+    expect(ew.initialInvestment).toBe(initialInvestment)
+  })
+
+  it('SELL endWealth ≈ 503.5（design §2，±1.5 萬 display-rounding 容差）', () => {
+    const ew = sellEndWealth(sellNow, design2Scenario.alternativeInvestmentReturn, 5)
+    // design §2 手算螢幕值 503.5；引擎全精度複算 ≈ 504.4（≤1 萬 display drift，§2.2）。
+    expect(ew.endWealth).toBeGreaterThan(503.5 - 1.5)
+    expect(ew.endWealth).toBeLessThan(503.5 + 1.5)
+  })
+
+  it('SELL endWealth === netProceeds × (1+股市報酬率/100)^N（design §1.3，6 dp）', () => {
+    const ew = sellEndWealth(sellNow, 5, 5)
+    expect(ew.endWealth).toBeCloseTo(sellNow.netProceeds * Math.pow(1.05, 5), 6)
+  })
+
+  it('SELL CAGR ≈ 9.4%（design §2，±0.2 容差）', () => {
+    const ew = sellEndWealth(sellNow, 5, 5)
+    expect(ew.cagr).toBeGreaterThan(9.4 - 0.2)
+    expect(ew.cagr).toBeLessThan(9.4 + 0.2)
+  })
+
+  it('HOLD V1 恆等式：holdEndWealth.endWealth === initialInvestment + holdAndRent.totalReturn（6 dp）', () => {
+    const ew = holdEndWealth(holdAndRent, 'nominal', 5, 5)
+    expect(ew.endWealth).toBeCloseTo(initialInvestment + holdAndRent.totalReturn, 6)
+    expect(ew.initialInvestment).toBe(initialInvestment)
+  })
+
+  it('HOLD V1 endWealth ≈ 437.7（design §2，±1.5 萬 display-rounding 容差）', () => {
+    const ew = holdEndWealth(holdAndRent, 'nominal', 5, 5)
+    expect(ew.endWealth).toBeGreaterThan(437.7 - 1.5)
+    expect(ew.endWealth).toBeLessThan(437.7 + 1.5)
+  })
+
+  it('HOLD V1 CAGR ≈ 6.4%（design §2，±0.2 容差）', () => {
+    const ew = holdEndWealth(holdAndRent, 'nominal', 5, 5)
+    expect(ew.cagr).toBeGreaterThan(6.4 - 0.2)
+    expect(ew.cagr).toBeLessThan(6.4 + 0.2)
+  })
+})
+
+// ===========================================
+// FEAT-001 — D1 V2（淨租金再投資）+ 退化一致性 + no-NaN（design §1.5/§1.6）
+// ===========================================
+//
+// V2：持有期間每一年的淨租金現金流各自以股市報酬率複利到第 N 年末：
+//   reinvestedRentalCF = Σ_{y=1..N} CF_y × (1 + r/100)^(N−y)
+//   HOLD_endWealth_V2 = propertyNetAtN + reinvestedRentalCF
+//     （propertyNetAtN = futureSellingPrice − futureTransactionCosts
+//        − futureCapitalGainsTax − remainingLoan）
+// 退化：r=0 → V2 === V1（複利因子全 1，Σ CF_y === netRentalCF_total）。
+// 符號：負 CF_y 亦以同率複利（對稱待遇）。
+
+describe('D1 — V2 淨租金再投資（design §1.5/§1.6）', () => {
+  const holdAndRent = calculateHoldAndRent(
+    design2Property,
+    design2Financial,
+    design2Scenario,
+    null,
+  )
+
+  it('calculateHoldAndRent 回傳長度 N 的 yearlyNetRentalCF[]', () => {
+    expect(Array.isArray(holdAndRent.yearlyNetRentalCF)).toBe(true)
+    expect(holdAndRent.yearlyNetRentalCF).toHaveLength(5)
+    for (const cf of holdAndRent.yearlyNetRentalCF) {
+      expect(Number.isFinite(cf)).toBe(true)
+    }
+  })
+
+  it('退化一致性：stockReturnRate=0 → V2 === V1（design §1.6 #2，6 dp）', () => {
+    const v1 = holdEndWealth(holdAndRent, 'nominal', 0, 5)
+    const v2 = holdEndWealth(holdAndRent, 'reinvest', 0, 5, holdAndRent.yearlyNetRentalCF)
+    expect(v2.endWealth).toBeCloseTo(v1.endWealth, 6)
+  })
+
+  it('V2 逐年複利：手造含負年現金流 → endWealth == propertyNetAtN + Σ CF_y×(1+r)^(N−y)（design §1.5）', () => {
+    // 手造 yearlyNetRentalCF（含至少一個負年），r=5%、N=5。
+    const cf = [10, -5, 8, -2, 6]
+    const r = 5
+    const N = 5
+    const ew = holdEndWealth(holdAndRent, 'reinvest', r, N, cf)
+    const propertyNetAtN =
+      holdAndRent.futureSellingPrice -
+      holdAndRent.futureTransactionCosts -
+      holdAndRent.futureCapitalGainsTax -
+      holdAndRent.remainingLoan
+    let reinvested = 0
+    for (let y = 1; y <= N; y++) {
+      reinvested += cf[y - 1] * Math.pow(1 + r / 100, N - y)
+    }
+    expect(ew.endWealth).toBeCloseTo(propertyNetAtN + reinvested, 6)
+  })
+
+  it('no-NaN：N=0 → cagr 為 sentinel(NaN)、endWealth 有限（SELL + HOLD）', () => {
+    const sell0 = calculateSellNow(
+      design2Property,
+      design2Financial,
+      { ...design2Scenario, holdingPeriodYears: 0 },
+      null,
+    )
+    const hold0 = calculateHoldAndRent(
+      design2Property,
+      design2Financial,
+      { ...design2Scenario, holdingPeriodYears: 0 },
+      null,
+    )
+    const sellEW0 = sellEndWealth(sell0, 5, 0)
+    const holdEW0 = holdEndWealth(hold0, 'nominal', 5, 0)
+    expect(Number.isNaN(sellEW0.cagr)).toBe(true)
+    expect(Number.isNaN(holdEW0.cagr)).toBe(true)
+    expect(Number.isFinite(sellEW0.endWealth)).toBe(true)
+    expect(Number.isFinite(holdEW0.endWealth)).toBe(true)
+  })
+
+  it('no-NaN：initialInvestment<=0（貸款≥購入價）→ cagr sentinel、endWealth 有限', () => {
+    const fin = { ...design2Financial, loanAmount: 1321 } // 初始投入 0
+    const sell = calculateSellNow(design2Property, fin, design2Scenario, null)
+    const hold = calculateHoldAndRent(design2Property, fin, design2Scenario, null)
+    const sellEW = sellEndWealth(sell, 5, 5)
+    const holdEW = holdEndWealth(hold, 'nominal', 5, 5)
+    expect(Number.isNaN(sellEW.cagr)).toBe(true)
+    expect(Number.isNaN(holdEW.cagr)).toBe(true)
+    expect(Number.isFinite(sellEW.endWealth)).toBe(true)
+    expect(Number.isFinite(holdEW.endWealth)).toBe(true)
+  })
+})
+
+// ===========================================
+// FEAT-001 — RECOMMENDATION 絕對門檻、無不公平翻轉（design §1.7/§4.4/§2.4）
+// ===========================================
+//
+// 以對稱期末財富 + 絕對金額具名常數 NEUTRAL_BAND_WAN（10 萬）決定建議：
+//   diff = holdEW.endWealth − sellEW.endWealth
+//   diff >  +10 → 'hold'；diff < −10 → 'sell'；|diff| ≤ 10 → 'neutral'
+//   任一 endWealth 非有限 → 'neutral'
+// 取代舊的 `holdAndRent.totalReturn − sellNow.totalReturn` + 相對 5% 偏誤邏輯。
+
+/** 以指定 endWealth 建立最小 EndWealthResult（供 decideRecommendation 邊界掃描）。 */
+function ew(endWealth: number): import('../types').EndWealthResult {
+  return { endWealth, initialInvestment: 321, cagr: 0 }
+}
+
+describe('RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4）', () => {
+  it('NEUTRAL_BAND_WAN === 10（具名、single source of truth）', () => {
+    expect(NEUTRAL_BAND_WAN).toBe(10)
+  })
+
+  it('邊界掃描：diff 跨越 +10/−10 → hold/neutral/sell 正確切換', () => {
+    // sellEW 固定 500，holdEW = 500 + diff（decideRecommendation(sellEW, holdEW, band)）。
+    const sellEW = ew(500)
+    expect(decideRecommendation(sellEW, ew(511), NEUTRAL_BAND_WAN)).toBe('hold') // diff +11
+    expect(decideRecommendation(sellEW, ew(510), NEUTRAL_BAND_WAN)).toBe('neutral') // diff +10（含邊界）
+    expect(decideRecommendation(sellEW, ew(490), NEUTRAL_BAND_WAN)).toBe('neutral') // diff −10（含邊界）
+    expect(decideRecommendation(sellEW, ew(489), NEUTRAL_BAND_WAN)).toBe('sell') // diff −11
+    expect(decideRecommendation(sellEW, ew(500), NEUTRAL_BAND_WAN)).toBe('neutral') // diff 0
+  })
+
+  it('非有限 endWealth → neutral', () => {
+    expect(decideRecommendation(ew(NaN), ew(500), NEUTRAL_BAND_WAN)).toBe('neutral')
+    expect(decideRecommendation(ew(500), ew(Infinity), NEUTRAL_BAND_WAN)).toBe('neutral')
+  })
+
+  it('無不公平翻轉掃描：房價年增率 {−2,0,1,2,3,5}% → 建議方向 == sign-of-diff（超出中性區間）', () => {
+    for (const pg of [-2, 0, 1, 2, 3, 5]) {
+      const scen = { ...design2Scenario, priceGrowthRate: pg, rentGrowthRate: pg >= 3 ? 1 : 0 }
+      const sell = calculateSellNow(design2Property, design2Financial, scen, null)
+      const hold = calculateHoldAndRent(design2Property, design2Financial, scen, null)
+      const sellEW = sellEndWealth(sell, scen.alternativeInvestmentReturn, 5)
+      const holdEW = holdEndWealth(hold, 'nominal', scen.alternativeInvestmentReturn, 5)
+      const diff = holdEW.endWealth - sellEW.endWealth
+      const rec = decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)
+      if (diff > NEUTRAL_BAND_WAN) expect(rec).toBe('hold')
+      else if (diff < -NEUTRAL_BAND_WAN) expect(rec).toBe('sell')
+      else expect(rec).toBe('neutral')
+    }
+  })
+
+  it('design §2.3：−2% 房價 → 建議「賣」（SELL 期末財富 ≫ HOLD）', () => {
+    const sell = calculateSellNow(design2Property, design2Financial, design2Scenario, null)
+    const hold = calculateHoldAndRent(design2Property, design2Financial, design2Scenario, null)
+    const sellEW = sellEndWealth(sell, 5, 5)
+    const holdEW = holdEndWealth(hold, 'nominal', 5, 5)
+    expect(decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)).toBe('sell')
+  })
+
+  it('design §2.4：+3% 房價 / +1% 租金 → 建議「持有」（HOLD 期末財富 ≫ SELL）', () => {
+    const scen = { ...design2Scenario, priceGrowthRate: 3, rentGrowthRate: 1 }
+    const sell = calculateSellNow(design2Property, design2Financial, scen, null)
+    const hold = calculateHoldAndRent(design2Property, design2Financial, scen, null)
+    const sellEW = sellEndWealth(sell, 5, 5)
+    const holdEW = holdEndWealth(hold, 'nominal', 5, 5)
+    expect(decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)).toBe('hold')
+  })
+
+  it('calculateAnalysis 暴露 sellEndWealth / holdEndWealth 並以 decideRecommendation 決定建議', () => {
+    const result = calculateAnalysis(design2Property, design2Financial, design2Scenario, null)
+    expect(result.sellEndWealth).toBeDefined()
+    expect(result.holdEndWealth).toBeDefined()
+    // design §2.3：此 fixture（−2% 房價）→ 'sell'
+    expect(result.recommendation).toBe('sell')
+    // headline 恆等式仍成立
+    expect(result.sellEndWealth!.endWealth).toBeCloseTo(
+      result.sellNow.initialInvestment + result.sellNow.totalReturn,
+      6,
+    )
+    expect(result.holdEndWealth!.endWealth).toBeCloseTo(
+      result.holdEndWealth!.initialInvestment + result.holdAndRent.totalReturn,
+      6,
+    )
   })
 })

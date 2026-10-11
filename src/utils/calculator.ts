@@ -14,6 +14,8 @@ import type {
   YearlyProjection,
   FormulaLine,
   CardBreakdown,
+  EndWealthResult,
+  IdleCashConvention,
 } from '../types';
 import { resolveExpectedSellingPrice } from './liquidity';
 
@@ -468,29 +470,53 @@ export function calculateHoldAndRent(
 ): HoldAndRentResult {
   const years = scenario.holdingPeriodYears;
   
-  // 計算累計租金收入（考慮年增率）
-  let totalRentalIncome = 0;
-  let currentMonthlyRent = financial.expectedMonthlyRent;
-  for (let year = 1; year <= years; year++) {
-    const annualRent = calculateEffectiveAnnualRent(currentMonthlyRent, financial.vacancyRate);
-    totalRentalIncome += annualRent;
-    currentMonthlyRent *= (1 + scenario.rentGrowthRate / 100);
-  }
-  
-  // 累計持有成本
+  // 累計持有成本（年持有成本於下方逐年淨租金也會用到）
   const annualHoldingCosts = calculateAnnualHoldingCosts(financial);
   const totalHoldingCosts = annualHoldingCosts * years;
-  
-  // 累計房貸支出
+
+  // 持有至今年數（供逐年利息的攤還表基準）
+  const currentHoldingYears = calculateHoldingYears(property.purchaseDate);
+
+  // 計算累計租金收入（考慮年增率）＋逐年淨租金現金流（design §1.5；供 holdEndWealth V2）。
+  //   逐年淨租金 CF_y = 有效年租_y − 年持有成本 − 第 y 年利息。
+  //   第 y 年利息 = 第 y 年房貸付款(= monthlyPayment×12) − 第 y 年本金償還，
+  //   本金償還由攤還表 calculateRemainingPrincipal(currentHoldingYears+y−1 → +y) 的差推得
+  //   （攤還表導出，非等額年金近似；NIT-2）。
   const monthlyPayment = calculateMonthlyPayment(
     financial.loanAmount,
     financial.loanInterestRate,
     financial.loanTerm
   );
-  const totalMortgagePayments = monthlyPayment * 12 * years;
+  const annualMortgagePayment = monthlyPayment * 12;
+  let totalRentalIncome = 0;
+  let currentMonthlyRent = financial.expectedMonthlyRent;
+  const yearlyNetRentalCF: number[] = [];
+  for (let year = 1; year <= years; year++) {
+    const annualRent = calculateEffectiveAnnualRent(currentMonthlyRent, financial.vacancyRate);
+    totalRentalIncome += annualRent;
+    // 第 year 年利息（攤還表導出的逐年本金差）
+    const principalStart = calculateRemainingPrincipal(
+      financial.loanAmount,
+      financial.loanInterestRate,
+      financial.loanTerm,
+      currentHoldingYears + year - 1
+    );
+    const principalEnd = calculateRemainingPrincipal(
+      financial.loanAmount,
+      financial.loanInterestRate,
+      financial.loanTerm,
+      currentHoldingYears + year
+    );
+    const yearPrincipalRepaid = principalStart - principalEnd;
+    const yearInterest = annualMortgagePayment - yearPrincipalRepaid;
+    yearlyNetRentalCF.push(annualRent - annualHoldingCosts - yearInterest);
+    currentMonthlyRent *= (1 + scenario.rentGrowthRate / 100);
+  }
   
-  // 已還本金
-  const currentHoldingYears = calculateHoldingYears(property.purchaseDate);
+  // 累計房貸支出（monthlyPayment 已於上方逐年淨租金計算時求得）
+  const totalMortgagePayments = annualMortgagePayment * years;
+  
+  // 已還本金（currentHoldingYears 已於上方求得）
   const remainingNow = calculateRemainingPrincipal(
     financial.loanAmount,
     financial.loanInterestRate,
@@ -676,10 +702,150 @@ export function calculateHoldAndRent(
     totalReturn,
     annualizedReturn,
     annualizationYears,
+    yearlyNetRentalCF,
     breakdown,
     appliedLiquidityDiscountPct,
     grossSellingPriceBeforeDiscount: grossFutureSellingPrice,
   };
+}
+
+// ===========================================
+// 期末總財富引擎（end-wealth；design §1.2–§1.7）
+// ===========================================
+
+/**
+ * CAGR（期末財富對初始的 N 年年化），與既有 sentinel 守衛共用邏輯：
+ *   cagr = (endWealth / initialInvestment)^(1/N) − 1，再 ×100。
+ * endWealth 非有限 / years<=0 / initialInvestment<=0 / 負底數 → NaN sentinel。
+ * 等價於 annualizedReturnOrSentinel(initial, endWealth − initial, years)。
+ */
+function endWealthCagrOrSentinel(
+  initialInvestment: number,
+  endWealth: number,
+  years: number
+): number {
+  if (!Number.isFinite(endWealth)) {
+    return ANNUALIZED_RETURN_SENTINEL;
+  }
+  return annualizedReturnOrSentinel(initialInvestment, endWealth - initialInvestment, years);
+}
+
+/**
+ * SELL 路徑期末財富（design §1.3）。
+ *
+ *   netProceeds 已含流動性折價（毛價先折）、交易成本、清償貸款、房地合一稅。
+ *   SELL_endWealth = netProceeds × (1 + stockReturnRate/100)^N
+ *   （賣掉的錢必然去某處；股市複利是 SELL 路徑的本質，不是外加項。）
+ *
+ * 恆等式（design §1.1）：endWealth === initialInvestment + sellNow.totalReturn。
+ *
+ * @param sellNow calculateSellNow 的結果（提供 netProceeds / initialInvestment）
+ * @param stockReturnRate 替代投資報酬率（%，= scenario.alternativeInvestmentReturn）
+ * @param years 持有/未來年數 N
+ */
+export function sellEndWealth(
+  sellNow: SellNowResult,
+  stockReturnRate: number,
+  years: number
+): EndWealthResult {
+  const initialInvestment = sellNow.initialInvestment;
+  const endWealth = sellNow.netProceeds * Math.pow(1 + stockReturnRate / 100, years);
+  const cagr = endWealthCagrOrSentinel(initialInvestment, endWealth, years);
+  return { endWealth, initialInvestment, cagr };
+}
+
+/**
+ * HOLD 路徑期末財富（design §1.4 V1 / §1.5 V2）。
+ *
+ * propertyNetAtN = futureSellingPrice − futureTransactionCosts
+ *                  − futureCapitalGainsTax − remainingLoan（期末剩餘貸款）
+ *
+ *   V1（'nominal'，預設）：endWealth = initialInvestment + holdAndRent.totalReturn
+ *     （恆等式 design §1.1；等價於 propertyNetAtN + 名目加總淨租金）。
+ *   V2（'reinvest'）：endWealth = propertyNetAtN + Σ_{y=1..N} CF_y × (1+r/100)^(N−y)
+ *     （逐年淨租金各自複利；負 CF_y 亦以同率複利，對稱待遇）。
+ *
+ * @param holdAndRent calculateHoldAndRent 的結果
+ * @param idleCashConvention D1 慣例（'nominal' 預設 / 'reinvest'）
+ * @param stockReturnRate 股市報酬率（%）；V2 的逐年複利率
+ * @param years 持有年數 N
+ * @param yearlyNetRentalCF V2 需要的逐年淨租金現金流（預設取 holdAndRent.yearlyNetRentalCF）
+ */
+export function holdEndWealth(
+  holdAndRent: HoldAndRentResult,
+  idleCashConvention: IdleCashConvention,
+  stockReturnRate: number,
+  years: number,
+  yearlyNetRentalCF?: number[]
+): EndWealthResult {
+  // 初始投入由恆等式反推（headline 恆等式與 sellNow 共用同一 initialInvestment 定義）：
+  //   HOLD_endWealth_V1 = initialInvestment + totalReturn
+  //   而 totalReturn = propertyNetAtN + netRentalCF_total − initialInvestment
+  //   → initialInvestment = propertyNetAtN + netRentalCF_total − totalReturn。
+  // 直接以 propertyNetAtN 與 totalReturn 推回 initialInvestment（避免重算頭期款）。
+  const propertyNetAtN =
+    holdAndRent.futureSellingPrice -
+    holdAndRent.futureTransactionCosts -
+    holdAndRent.futureCapitalGainsTax -
+    holdAndRent.remainingLoan;
+  const netRentalCFTotal =
+    holdAndRent.totalRentalIncome -
+    holdAndRent.totalHoldingCosts -
+    holdAndRent.totalInterestPaid;
+  // initialInvestment = (propertyNetAtN + netRentalCFTotal) − totalReturn
+  const initialInvestment = propertyNetAtN + netRentalCFTotal - holdAndRent.totalReturn;
+
+  let endWealth: number;
+  if (idleCashConvention === 'reinvest') {
+    const cf = yearlyNetRentalCF ?? holdAndRent.yearlyNetRentalCF;
+    let reinvested = 0;
+    const n = cf.length;
+    for (let y = 1; y <= n; y++) {
+      reinvested += cf[y - 1] * Math.pow(1 + stockReturnRate / 100, n - y);
+    }
+    endWealth = propertyNetAtN + reinvested;
+  } else {
+    // V1：名目加總（＝恆等式 initialInvestment + totalReturn，全精度）
+    endWealth = initialInvestment + holdAndRent.totalReturn;
+  }
+
+  const cagr = endWealthCagrOrSentinel(initialInvestment, endWealth, years);
+  return { endWealth, initialInvestment, cagr };
+}
+
+/**
+ * 建議中性區間（萬元；design §1.7/§4.4）。
+ * |HOLD期末財富 − SELL期末財富| ≤ 此值 → 中性。預設 10（NT$10 萬）：
+ * 低於此金額的差異落在模型假設誤差內，視為無顯著差別。
+ * single source of truth；UI 顯示「中性區間 ±10 萬」。
+ */
+export const NEUTRAL_BAND_WAN = 10;
+
+/**
+ * 建議（design §1.7/§4.4）：以對稱期末財富 + 絕對金額門檻決定。
+ *
+ *   diff = holdEW.endWealth − sellEW.endWealth（萬元）
+ *   diff >  neutralBandWan → 'hold'
+ *   diff < −neutralBandWan → 'sell'
+ *   |diff| ≤ neutralBandWan → 'neutral'
+ *   任一 endWealth 非有限 → 'neutral'（fail toward 不下強烈建議）
+ *
+ * 取代舊的 `holdAndRent.totalReturn − sellNow.totalReturn` + 相對 5% 偏誤邏輯
+ *（舊邏輯把含股市加分的 SELL totalReturn 與純房產 HOLD totalReturn 直接相減，
+ * 比較基準不對稱；期末財富讓兩邊皆「initialInvestment + 自身 totalReturn」）。
+ */
+export function decideRecommendation(
+  sellEW: EndWealthResult,
+  holdEW: EndWealthResult,
+  neutralBandWan: number
+): 'sell' | 'hold' | 'neutral' {
+  if (!Number.isFinite(sellEW.endWealth) || !Number.isFinite(holdEW.endWealth)) {
+    return 'neutral';
+  }
+  const diff = holdEW.endWealth - sellEW.endWealth;
+  if (diff > neutralBandWan) return 'hold';
+  if (diff < -neutralBandWan) return 'sell';
+  return 'neutral';
 }
 
 /**
@@ -811,23 +977,28 @@ export function calculateAnalysis(
   const holdAndRent = calculateHoldAndRent(property, financial, scenario, marketData);
   const breakEvenYears = calculateBreakEvenYears(property, financial, scenario, marketData);
   const yearlyProjections = generateYearlyProjections(property, financial, scenario, marketData);
-  
-  // 決定建議
-  let recommendation: 'sell' | 'hold' | 'neutral';
-  const difference = holdAndRent.totalReturn - sellNow.totalReturn;
-  const threshold = Math.abs(sellNow.totalReturn) * 0.05; // 5% 門檻
-  
-  if (difference > threshold) {
-    recommendation = 'hold';
-  } else if (difference < -threshold) {
-    recommendation = 'sell';
-  } else {
-    recommendation = 'neutral';
-  }
-  
+
+  // 期末總財富（design §1）：headline 與建議的對稱比較基準。
+  //   SELL：淨變現投入股市複利；HOLD：D1 慣例預設 V1（名目淨租金）。
+  //   兩路徑共用同一前向視野 N = scenario.holdingPeriodYears。
+  const N = scenario.holdingPeriodYears;
+  const sellEW = sellEndWealth(sellNow, scenario.alternativeInvestmentReturn, N);
+  const holdEW = holdEndWealth(
+    holdAndRent,
+    'nominal',
+    scenario.alternativeInvestmentReturn,
+    N
+  );
+
+  // 建議（design §1.7/§4.4）：對稱期末財富 + 絕對金額具名門檻 NEUTRAL_BAND_WAN。
+  // 取代舊的「holdAndRent.totalReturn − sellNow.totalReturn」+ 相對 5% 偏誤邏輯。
+  const recommendation = decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN);
+
   return {
     sellNow,
     holdAndRent,
+    sellEndWealth: sellEW,
+    holdEndWealth: holdEW,
     recommendation,
     breakEvenYears,
     yearlyProjections,

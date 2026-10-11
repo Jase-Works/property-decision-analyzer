@@ -179,6 +179,34 @@ export interface CardBreakdown {
 }
 
 // ===========================================
+// 期末總財富（end-wealth；design §1.1/§1.2）
+// ===========================================
+
+/**
+ * 期末總財富結果（兩路徑共用結構；design §1.2）。
+ *
+ * headline 從「報酬額（totalReturn）」升級為「期末總財富（end-wealth）」：
+ * 兩條路都從同一筆起始資金（頭期款 = initialInvestment）出發，問「N 年後各自
+ * 擁有多少錢」。恆等式（design §1.1，design-review 已驗證）：
+ *   SELL endWealth === initialInvestment + sellNow.totalReturn
+ *   HOLD endWealth(V1) === initialInvestment + holdAndRent.totalReturn
+ */
+export interface EndWealthResult {
+  endWealth: number;          // N 年後總財富（萬元）
+  initialInvestment: number;  // 共同起始資金（頭期款）
+  cagr: number;               // 期末財富對初始的 N 年 CAGR（%）；無法定義 → NaN sentinel
+  breakdown?: CardBreakdown;  // 逐行明細（engine-sourced；FEAT-004 UI 擴充用，可選）
+}
+
+/**
+ * HOLD 側閒置現金流慣例（D1；design §1.4/§1.5）。
+ *   - 'nominal'（V1，預設）：持有期間淨租金以名目加總，未假設再投資。
+ *   - 'reinvest'（V2）：持有期間每一年的淨租金現金流各自以股市報酬率複利到
+ *     第 N 年末（逐年現金流各自複利；需 yearlyNetRentalCF[]）。
+ */
+export type IdleCashConvention = 'nominal' | 'reinvest';
+
+// ===========================================
 // 分析結果
 // ===========================================
 
@@ -194,7 +222,7 @@ export interface SellNowResult {
   reinvestmentReturn: number;        // 再投資報酬（萬元）
   totalReturn: number;               // 總報酬（萬元）= 純獲利 + 再投資報酬
   annualizedReturn: number;          // 年化報酬率（%）
-  annualizationYears: number;        // 年化基準年數（現在出售＝購入至今的實際持有年數；design §4）
+  annualizationYears: number;        // 年化基準年數（現在出售與持有出租均以未來 N 年（holdingPeriodYears）年化；單一前向視野；design §1.7）
   breakdown: CardBreakdown;          // 透明度分解：逐行明細 + 總公式（engine-sourced；design §5）
   // 流動性折價 telemetry（誠實顯示用；未套用時可為 undefined）
   appliedLiquidityDiscountPct?: number;        // 實際套用的流動性折價 %（0 → 未折價）
@@ -215,6 +243,13 @@ export interface HoldAndRentResult {
   totalReturn: number;               // 總報酬（萬元）
   annualizedReturn: number;          // 年化報酬率（%）
   annualizationYears: number;        // 年化基準年數（持有出租＝scenario.holdingPeriodYears；design §4）
+  /**
+   * 逐年淨租金現金流（第 1..N 年；萬元；design §1.5）。
+   * 第 y 年 = 有效年租 − 年持有成本 − 第 y 年利息（利息由攤還表逐年本金差推得，
+   * 非等額年金近似）。供 holdEndWealth 的 V2（'reinvest'）慣例逐年複利使用。
+   * 可含負值（某年利息大於租金）。
+   */
+  yearlyNetRentalCF: number[];
   breakdown: CardBreakdown;          // 透明度分解：逐行明細 + 總公式（engine-sourced；design §5）
   // 流動性折價 telemetry（誠實顯示用；未套用時可為 undefined）
   appliedLiquidityDiscountPct?: number;        // 實際套用的流動性折價 %（0 → 未折價）
@@ -237,6 +272,9 @@ export interface YearlyProjection {
 export interface AnalysisResult {
   sellNow: SellNowResult;
   holdAndRent: HoldAndRentResult;
+  /** 期末總財富（design §1）：headline 與建議的對稱比較基準。 */
+  sellEndWealth: EndWealthResult;
+  holdEndWealth: EndWealthResult;
   recommendation: 'sell' | 'hold' | 'neutral';
   breakEvenYears: number | null;     // 損益兩平年數
   yearlyProjections: YearlyProjection[];

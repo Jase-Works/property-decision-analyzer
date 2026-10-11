@@ -1,0 +1,9 @@
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign
+
+
+ Test Files  6 passed (6)
+      Tests  181 passed (181)
+   Start at  19:23:43
+   Duration  768ms (environment 35%, tests 24%, import 24%, transform 17%, worker 1%)
+
