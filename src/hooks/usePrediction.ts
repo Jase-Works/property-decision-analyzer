@@ -46,6 +46,16 @@ interface UsePredictionProps {
    * 讓 generatePrediction 直接以 macro 假設運行模型。未提供時維持無 override。
    */
   growthContext?: GrowthContext;
+  /**
+   * 受控的總體經濟假設（design addendum §4 / B4）。提供時，CPI/薪資/人口
+   * slider 不再寫入 hook-local 狀態，而是透過 onMacroAssumptionsChange 寫回
+   * 擁有者（App.macroAssumptions）——即「卡片」在 macro 模式實際採用的那一份。
+   * 修好「移動 slider 卻不影響卡片 headline」的無聲斷線 bug。未提供時維持舊的
+   * hook-local 行為（向後相容）。
+   */
+  macroAssumptions?: MacroAssumptions;
+  /** 受控 setter（design addendum §4）：slider 變動 → 寫回擁有者。 */
+  onMacroAssumptionsChange?: (macro: MacroAssumptions) => void;
 }
 
 interface UsePredictionReturn {
@@ -80,14 +90,42 @@ interface UsePredictionReturn {
 export function usePrediction(props: UsePredictionProps): UsePredictionReturn {
   // scenarioData 保留於 props 型別（供呼叫端相容與來源顯示），
   // 但成長率覆蓋已改由 growthContext 驅動，故此處不解構為區域變數（避免 unused）。
-  const { city, district, currentPricePerPing, currentMonthlyRent, propertyArea, growthContext } = props;
+  const {
+    city,
+    district,
+    currentPricePerPing,
+    currentMonthlyRent,
+    propertyArea,
+    growthContext,
+    macroAssumptions: controlledMacro,
+    onMacroAssumptionsChange,
+  } = props;
 
   // 狀態
   const [scenario, setScenarioState] = useState<PredefinedScenario>('baseline');
-  // 初始假設只用基準情境；成長率覆蓋改由 growthContext（mode-driven）決定，
-  // 不再於 useState 無條件注入 scenarioData（移除舊的 always-on 行為，design §2）。
-  const [assumptions, setAssumptions] = useState<MacroAssumptions>(() =>
+  // 受控總體假設（design addendum §4 / B4）：提供 controlledMacro 時，assumptions
+  // 由擁有者（App）驅動；slider 透過 onMacroAssumptionsChange 寫回，使卡片 headline
+  // 隨之改變（修好無聲斷線）。未提供時退回 hook-local 狀態（向後相容）。
+  const isControlledMacro = controlledMacro !== undefined;
+  const [localAssumptions, setLocalAssumptions] = useState<MacroAssumptions>(() =>
     getScenarioAssumptions('baseline'),
+  );
+  const assumptions = isControlledMacro ? controlledMacro : localAssumptions;
+  // 統一的 assumptions setter：受控時寫回擁有者，否則寫 hook-local 狀態。
+  // 支援 functional updater（prev => next），與原 setState 行為一致。
+  const setAssumptions = useCallback(
+    (updater: MacroAssumptions | ((prev: MacroAssumptions) => MacroAssumptions)) => {
+      if (isControlledMacro) {
+        const next =
+          typeof updater === 'function'
+            ? (updater as (prev: MacroAssumptions) => MacroAssumptions)(controlledMacro)
+            : updater;
+        onMacroAssumptionsChange?.(next);
+      } else {
+        setLocalAssumptions(updater);
+      }
+    },
+    [isControlledMacro, controlledMacro, onMacroAssumptionsChange],
   );
   const [horizon, setHorizonState] = useState<PredictionHorizon>(3);
   const [prediction, setPrediction] = useState<PredictionResult | null>(null);
@@ -115,13 +153,24 @@ export function usePrediction(props: UsePredictionProps): UsePredictionReturn {
   useEffect(() => {
     if (!growthContext) return;
     if (growthContext.mode === 'manual') {
-      setAssumptions(prev => ({
-        ...prev,
-        priceGrowthRateOverride: growthContext.manual.priceGrowthRate,
-        rentGrowthRateOverride: growthContext.manual.rentGrowthRate,
-      }));
+      // manual：把手調 price/rent 設為 override → 圖表與卡片一致。
+      // 冪等（idempotent）：僅在 override 值實際改變時才寫入，避免在受控模式
+      //（design addendum §4 / B4）造成 effect→prop→effect 的無限迴圈。
+      setAssumptions(prev => {
+        if (
+          prev.priceGrowthRateOverride === growthContext.manual.priceGrowthRate &&
+          prev.rentGrowthRateOverride === growthContext.manual.rentGrowthRate
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          priceGrowthRateOverride: growthContext.manual.priceGrowthRate,
+          rentGrowthRateOverride: growthContext.manual.rentGrowthRate,
+        };
+      });
     } else {
-      // macro：移除 override，讓模型係數真正運算
+      // macro：移除 override，讓模型係數真正運算（已冪等）。
       setAssumptions(prev => {
         if (
           prev.priceGrowthRateOverride === undefined &&
@@ -136,7 +185,7 @@ export function usePrediction(props: UsePredictionProps): UsePredictionReturn {
       });
     }
     // 僅在 mode / 手調值變動時重設 override（具名、非 always-on）。
-  }, [growthMode, manualPrice, manualRent, growthContext]);
+  }, [growthMode, manualPrice, manualRent, growthContext, setAssumptions]);
 
   // 執行預測計算
   const calculatePrediction = useCallback(() => {
@@ -192,19 +241,19 @@ export function usePrediction(props: UsePredictionProps): UsePredictionReturn {
     if (newScenario !== 'custom') {
       setAssumptions(getScenarioAssumptions(newScenario));
     }
-  }, []);
+  }, [setAssumptions]);
 
   // 更新假設（自動切換到 custom 情境）
   const updateAssumptions = useCallback((updates: Partial<MacroAssumptions>) => {
     setAssumptions(prev => ({ ...prev, ...updates }));
     setScenarioState('custom');
-  }, []);
+  }, [setAssumptions]);
 
   // 重設為預設假設
   const resetAssumptions = useCallback(() => {
     setAssumptions(getScenarioAssumptions('baseline'));
     setScenarioState('baseline');
-  }, []);
+  }, [setAssumptions]);
 
   // 設定時間範圍
   const setHorizon = useCallback((newHorizon: PredictionHorizon) => {

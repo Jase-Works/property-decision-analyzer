@@ -10,7 +10,9 @@ export default defineConfig({
     // Scope Vitest to unit tests under src/ only.
     // This guarantees Vitest never picks up the Playwright e2e specs
     // (e2e/*.spec.ts) so the two runners never collide.
-    include: ['src/**/*.test.ts'],
+    // 同時納入 .test.tsx 元件測試（DOM 層對帳/連通/透明度 fallback；
+    // 各檔以 `// @vitest-environment jsdom` 單檔切換環境，不改預設 node）。
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     environment: 'node',
     globals: false,
   },

@@ -344,17 +344,17 @@ export function calculateSellNow(
   );
   const reinvestmentReturn = totalReturn - pureProfit;
   
-  // 年化報酬率：基於從購入到現在的實際持有年數。
-  // 透過共用 sentinel 守衛（years=0 / initialInvestment<=0 / 負底數 → NaN），
+  // 年化報酬率：單一前向視野（design addendum §0/§1）——以未來 N 年年化（與右卡同基準）。
+  // 透過共用 sentinel 守衛（years<=0 / initialInvestment<=0 / 負底數 → NaN），
   // 與 calculateHoldAndRent 同一套邏輯。
   const annualizedReturn = annualizedReturnOrSentinel(
     initialInvestment,
     totalReturn,
-    holdingYears
+    scenario.holdingPeriodYears
   );
 
-  // 年化基準年數（design §4）：現在出售以「購入至今」的實際持有年數為基準。
-  const annualizationYears = holdingYears;
+  // 單一前向視野（design addendum §0）：現在出售與持有出租均以未來 N 年年化。
+  const annualizationYears = scenario.holdingPeriodYears;
 
   // 透明度分解（design §5；FEAT-001 建立核心行與總公式，字串數字取自上方 local，
   // 與計算同源、不另行重算 → 不漂移。完整逐行文案與 UI expander 於 FEAT-004 擴充）。
@@ -418,8 +418,8 @@ export function calculateSellNow(
       value: reinvestmentReturn,
       unit: '萬',
       formula: `淨收入 ${f(netProceeds)} × ((1 + 替代報酬 ${scenario.alternativeInvestmentReturn}%)^${scenario.holdingPeriodYears} − 1) = ${f(reinvestmentReturn)}`,
-      // design §4.2 / MED-1：左卡兩視野註記（再投資以持有情境年數複利；年化以購入至今計）。
-      note: `再投資以持有情境年數 ${scenario.holdingPeriodYears} 年複利（與右卡同視野）；年化則以購入至今 ${f(annualizationYears)} 年為基準（兩者時間基準不同，故指數不同）。`,
+      // design addendum §0/§2.2：左卡單一前向視野註記（總報酬與年化均以未來 N 年計）。
+      note: `總報酬與年化均以未來 ${scenario.holdingPeriodYears} 年計（與右卡同視野）；購入至今為沉沒期間，不計入決策年化。`,
     },
     // design §5.5 #11（年化，unit '%'）：公式字串用與卡片相同的 fp()（非有限→'—'），
     // 代入的 initialInvestment/totalReturn/annualizationYears 皆為本函數自身 local（不漂移）。
@@ -428,10 +428,10 @@ export function calculateSellNow(
       label: '年化報酬率',
       value: annualizedReturn,
       unit: '%',
-      formula: `((初始 ${f(initialInvestment)} + 總報酬 ${f(totalReturn)}) / 初始 ${f(initialInvestment)})^(1/${f(annualizationYears)}) − 1 = ${fp(annualizedReturn)}（以購入至今 ${f(annualizationYears)} 年計）`,
-      // design §4.2 / MED-1：年化的 1/{annualizationYears}（購入至今）與再投資的 ^{holdingPeriodYears}
-      // （持有情境）時間基準不同，故兩指數不同。sentinel（持有 0 年等）時年化顯示 '—'。
-      note: `此處指數為 1/${f(annualizationYears)}（購入至今），與上方再投資的 ^${scenario.holdingPeriodYears}（持有情境）時間基準不同，故兩者時間基準不同，故指數不同。`,
+      formula: `((初始 ${f(initialInvestment)} + 總報酬 ${f(totalReturn)}) / 初始 ${f(initialInvestment)})^(1/${annualizationYears}) − 1 = ${fp(annualizedReturn)}（以持有/未來 ${annualizationYears} 年計）`,
+      // design addendum §0/§2.2：年化指數 1/N 與再投資指數 ^N 同為未來 N 年（單一前向視野）。
+      // 購入至今為沉沒期間，不計入年化。sentinel（前向 N=0 等）時年化顯示 '—'。
+      note: `年化指數 1/${scenario.holdingPeriodYears} 與再投資指數 ^${scenario.holdingPeriodYears} 同為未來 N 年；購入至今不計入年化（沉沒期間）。`,
     },
   ];
   const breakdown: CardBreakdown = {

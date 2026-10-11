@@ -1,0 +1,305 @@
+import { test, expect, type Page } from '@playwright/test';
+
+/**
+ * e2e/correctness.spec.ts — 全 UI 正確性 E2E（design addendum §5.2 C2/C3/C4/C5）
+ *
+ * 關於數值 oracle（C1）的分工說明（誠實記錄哪一層實際執行）：
+ *   實際 App 的 useMarketData 對「未快取區域」以 Math.random() 產生 fallback 房價
+ *   （generateFallbackMarketData），因此透過完整 UI「無法」重現 design 的 engine-pinned
+ *   數值 oracle（fixture 要求 marketData=null）。故：
+ *     - 絕對數值 oracle（C1：9.42% / −0.09% / 18.45% / 843.6 / 1410.3 …）由
+ *       元件層 jsdom 測試 `src/components/results/ResultsPanel.correctness.test.tsx`
+ *       以 calculateAnalysis(fixture)（與元件相同引擎路徑）deterministic 驗證。
+ *     - 本 Playwright 層以「DOM 內部一致性」斷言（對帳 C2、連通 C3、透明度重算 C4、
+ *       同前向視野 C5 + 誠實標籤），不依賴隨機市場資料的絕對值 → 穩定且仍證明正確性。
+ *   兩層合計涵蓋 design §5.2 的 C1–C5。
+ *
+ * 既有 e2e/street-pricing.spec.ts（3 tests）保持不動且續過。
+ */
+
+/** 解析帶千分位/符號的金額字串 → number（如 "1,410.3 萬"、"-0.9 萬"）。 */
+function money(text: string): number {
+  const m = text.replace(/,/g, '').match(/-?\d+(\.\d+)?/);
+  if (!m) throw new Error(`cannot parse money: ${text}`);
+  return parseFloat(m[0]);
+}
+/** 解析百分比字串 → number（如 "-0.09%"、"18.45%"）。 */
+function pct(text: string): number {
+  const m = text.replace(/,/g, '').match(/-?\d+(\.\d+)?/);
+  if (!m) throw new Error(`cannot parse percent: ${text}`);
+  return parseFloat(m[0]);
+}
+
+/** 未來日期（兩天後）→ holdingYears=0，與 engine fixture 對齊。 */
+function futureDateInputValue(): string {
+  const d = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 以 UI 填妥基準 fixture（purchase 1000 / loan 800@2.1%/30y、N=5、alt 5%、mgmt 1750、
+ * rent 30000、priceGrowth 3、rentGrowth 2），城市/區域用「冬山鄉」（未快取 → 不觸發路段）。
+ * 注意：FinancialForm 會在 marketData 回來後自動帶預設，故在市場資料載入「之後」才填寫，
+ * 讓使用者輸入覆蓋自動預設。
+ */
+async function fillBaseline(page: Page) {
+  // 決定性化：App 對未快取區域以 Math.random() 產生 fallback 房價
+  //（generateFallbackMarketData），會讓「同參數兩次試算」得到不同市場價 →
+  // 連通 delta 斷言失真。這裡以固定種子覆寫 Math.random，使每次 fetch 的
+  // fallback 市場資料完全相同，連通 delta 僅反映「被改變的那個控制項」。
+  await page.addInitScript(() => {
+    // 固定回傳 0.5（generateFallbackMarketData 的 (random-0.5) 偏移歸零 → 穩定基準價）。
+    Math.random = () => 0.5;
+  });
+  await page.goto('/');
+
+  // 用地址快速輸入帶出縣市/區域（冬山鄉未在快取 → 使用推估市場資料）。
+  const addressInput = page.getByPlaceholder('例如：台北市信義區信義路五段7號');
+  await addressInput.fill('宜蘭縣冬山鄉中山路100號');
+  await addressInput.blur();
+  await expect(page.getByText('已自動填入：宜蘭縣 冬山鄉')).toBeVisible({ timeout: 5000 });
+
+  // 等市場資料載入（useMarketData 有 300ms 延遲 + 自動帶預設），再填數字覆蓋。
+  await page.waitForTimeout(1000);
+
+  // 房產：建坪 + 購入總價 + 購入日期（未來）。全部以 label 定位（穩定、避免 placeholder 子字串歧義）。
+  await setByLabel(page, '建坪', '30');
+  await setByLabel(page, '購入總價', '1000');
+  await page.locator('input[type="date"]').fill(futureDateInputValue());
+
+  // 財務：貸款金額 / 利率 / 年限 / 管理費 / 月租 / 空置。
+  await setByLabel(page, '貸款金額', '800');
+  await setByLabel(page, '貸款利率', '2.1');
+  await setByLabel(page, '貸款年限', '30');
+  await setByLabel(page, '每月管理費', '1750');
+  await setByLabel(page, '預期月租金', '30000');
+  await setByLabel(page, '空置率', '5');
+
+  // 情境：持有年數 / 房價年增 / 租金年增 / 替代報酬。
+  await setByLabel(page, '持有年數', '5');
+  await setByLabel(page, '房價年增率', '3');
+  await setByLabel(page, '租金年增率', '2');
+  await setByLabel(page, '替代投資報酬率', '5');
+}
+
+/** 以 label 文字找到相鄰的 input 並填值（label 與 input 在同一容器 div 內）。 */
+async function setByLabel(page: Page, labelText: string, value: string) {
+  const label = page.locator('label', { hasText: labelText }).first();
+  const container = label.locator('xpath=..');
+  const input = container.locator('input').first();
+  await input.fill(value);
+}
+
+async function calculate(page: Page) {
+  await page.getByRole('button', { name: '開始分析' }).click();
+  await expect(page.getByTestId('sellnow-total')).toBeVisible({ timeout: 5000 });
+}
+
+test.describe('Correctness E2E — DOM 一致性（design addendum §5.2 C2/C3/C4/C5）', () => {
+  // -------------------------------------------------------------
+  // C5 — 同前向視野 + 誠實標籤
+  // -------------------------------------------------------------
+  test('C5 同前向視野：左右卡年化基準皆「5 年」；左卡含「持有/未來」、不含「購入至今」', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    const leftBasis = (await page.getByTestId('sellnow-annualized-basis').textContent()) ?? '';
+    const rightBasis = (await page.getByTestId('hold-annualized-basis').textContent()) ?? '';
+    expect(leftBasis).toContain('5 年');
+    expect(rightBasis).toContain('5 年');
+    expect(leftBasis).toContain('持有/未來');
+    expect(leftBasis).not.toContain('購入至今');
+
+    const leftN = parseInt(leftBasis.match(/(\d+)\s*年/)![1], 10);
+    const rightN = parseInt(rightBasis.match(/(\d+)\s*年/)![1], 10);
+    expect(leftN).toBe(rightN);
+    expect(leftN).toBe(5);
+  });
+
+  // -------------------------------------------------------------
+  // C2 — DOM 對帳到分（兩卡；排除 principal / mortgage-memo）
+  // -------------------------------------------------------------
+  test('C2 左卡 DOM 對帳：netProceeds = 售價 − 交易 − 清償 − 稅（±0.1 萬）', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    const net = money((await page.getByTestId('sellnow-line-netProceeds').textContent())!);
+    const price = money((await page.getByTestId('sellnow-line-estimatedSellingPrice').textContent())!);
+    const txn = money((await page.getByTestId('sellnow-line-transactionCosts').textContent())!);
+    const loan = money((await page.getByTestId('sellnow-line-remainingLoan').textContent())!);
+    const tax = money((await page.getByTestId('sellnow-line-capitalGainsTax').textContent())!);
+    // 顯示字串已含號（交易/清償/稅為負）。
+    expect(net).toBeCloseTo(price + txn + loan + tax, 1);
+  });
+
+  test('C2 右卡 DOM 對帳：可見回報/成本行加總 = hold-total（排除 principal/mortgage-memo，±0.1 萬）', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    const rent = money((await page.getByTestId('hold-line-totalRentalIncome').textContent())!);
+    const holdCost = money((await page.getByTestId('hold-line-totalHoldingCosts').textContent())!);
+    const interest = money((await page.getByTestId('hold-line-totalInterestPaid').textContent())!);
+    const future = money((await page.getByTestId('hold-line-futureSellingPrice').textContent())!);
+    const futureTxn = money((await page.getByTestId('hold-line-futureTransactionCosts').textContent())!);
+    const futureTax = money((await page.getByTestId('hold-line-futureCapitalGainsTax').textContent())!);
+    const remainLoan = money((await page.getByTestId('hold-line-remainingLoan').textContent())!);
+    const init = money((await page.getByTestId('hold-line-initialInvestment').textContent())!);
+    const headline = money((await page.getByTestId('hold-total').textContent())!);
+
+    const reconstructed =
+      rent + holdCost + interest + future + futureTxn + futureTax + remainLoan + init;
+    expect(reconstructed).toBeCloseTo(headline, 1);
+
+    // principal / mortgage-memo 行存在，但「不」納入上面加總（避免雙重計入本金）。
+    await expect(page.getByTestId('hold-line-principalRepaid')).toBeVisible();
+    await expect(page.getByTestId('hold-line-totalMortgagePayments')).toBeVisible();
+  });
+
+  // -------------------------------------------------------------
+  // C4 — 透明度：解析 formula 字串、重算、== 顯示值
+  // -------------------------------------------------------------
+  test('C4 透明度：左卡年化 formula 解析後重算 == 顯示年化（2 dp）；netProceeds $-line 亦可重算', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    // 展開「如何計算」。
+    const howto = page.getByTestId('howto-sellnow');
+    await howto.getByRole('button', { name: /如何計算/ }).click();
+    const panelText = (await howto.textContent()) ?? '';
+
+    // 年化 formula：((初始 X + 總報酬 Y) / 初始 X)^(1/N) − 1 = Z%
+    const m = panelText.match(
+      /\(\(初始\s*([\d,.-]+)\s*\+\s*總報酬\s*([\d,.-]+)\)\s*\/\s*初始\s*([\d,.-]+)\)\^\(1\/(\d+)\)\s*−\s*1\s*=\s*(-?[\d.]+)%/,
+    );
+    expect(m).not.toBeNull();
+    const init = parseFloat(m![1].replace(/,/g, ''));
+    const total = parseFloat(m![2].replace(/,/g, ''));
+    const N = parseInt(m![4], 10);
+    const recomputed = (((init + total) / init) ** (1 / N) - 1) * 100;
+    const shown = pct((await page.getByTestId('sellnow-annualized').textContent())!);
+    // Anti-drift（B3）核心：formula 字串「內嵌的結果」（= Z%）必與顯示的年化「逐字相同」
+    //（兩者皆由引擎同一 local 以 fp() 內插 → 不可能漂移）。嚴格 2 dp 比對。
+    expect(parseFloat(m![5])).toBeCloseTo(shown, 2);
+    // 使用者可自行重算的 sanity check：以 formula 內「1-dp 捨入後」的 init/total/N 重算，
+    // 應落在顯示年化附近（1-dp 捨入會帶入可預期的小誤差，故用寬鬆容差，非 false precision）。
+    expect(recomputed).toBeCloseTo(shown, 0);
+
+    // $-line：netProceeds = 售價 − 交易 − 清償 − 稅（formula 內嵌數字重算）。
+    const net = panelText.match(
+      /售價\s*([\d,.-]+)\s*−\s*交易\s*([\d,.-]+)\s*−\s*清償\s*([\d,.-]+)\s*−\s*稅\s*([\d,.-]+)\s*=\s*([\d,.-]+)/,
+    );
+    expect(net).not.toBeNull();
+    const [p, tx, ln, tax, res] = net!.slice(1).map((s) => parseFloat(s.replace(/,/g, '')));
+    expect(p - tx - ln - tax).toBeCloseTo(res, 1);
+  });
+
+  // -------------------------------------------------------------
+  // C3 — 連通：改變控制項 → 正確 headline 移動 / inert 不動
+  // -------------------------------------------------------------
+  test('C3 房價年增率 ↑ → hold-total ↑（sell 不變）', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    const hold0 = money((await page.getByTestId('hold-total').textContent())!);
+    const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
+
+    await setByLabel(page, '房價年增率', '8');
+    await calculate(page);
+    const hold1 = money((await page.getByTestId('hold-total').textContent())!);
+    const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
+
+    expect(hold1).toBeGreaterThan(hold0);
+    expect(sell1).toBeCloseTo(sell0, 1); // 現在出售不受房價年增率影響
+  });
+
+  test('C3 替代投資報酬率 ↑ → sellnow-total ↑', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
+
+    await setByLabel(page, '替代投資報酬率', '9');
+    await calculate(page);
+    const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
+    expect(sell1).toBeGreaterThan(sell0);
+  });
+
+  test('C3 持有年數 5→7 → 兩卡皆變且 basis caption 讀「7 年」', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    const hold0 = money((await page.getByTestId('hold-total').textContent())!);
+
+    await setByLabel(page, '持有年數', '7');
+    await calculate(page);
+    const hold1 = money((await page.getByTestId('hold-total').textContent())!);
+    expect(hold1).not.toBeCloseTo(hold0, 1);
+
+    const leftBasis = (await page.getByTestId('sellnow-annualized-basis').textContent()) ?? '';
+    const rightBasis = (await page.getByTestId('hold-annualized-basis').textContent()) ?? '';
+    expect(leftBasis).toContain('7 年');
+    expect(rightBasis).toContain('7 年');
+  });
+
+  test('C3 使用者預估售價設定 → 兩卡皆變', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
+    const hold0 = money((await page.getByTestId('hold-total').textContent())!);
+
+    await setByLabel(page, '預估目前售價', '2300');
+    await calculate(page);
+    const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
+    const hold1 = money((await page.getByTestId('hold-total').textContent())!);
+    expect(sell1).not.toBeCloseTo(sell0, 1);
+    expect(hold1).not.toBeCloseTo(hold0, 1);
+  });
+
+  test('C3 inflationRate（inert）：改變 → 兩卡皆不變 AND 誠實標籤可見', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
+    const hold0 = money((await page.getByTestId('hold-total').textContent())!);
+
+    // 誠實標籤可見（design §3.7 / 連通矩陣 #13）。
+    await expect(
+      page.getByText('此欄目前僅供參考，未直接進入試算', { exact: false }),
+    ).toBeVisible();
+
+    await setByLabel(page, '通膨率', '6');
+    await calculate(page);
+    const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
+    const hold1 = money((await page.getByTestId('hold-total').textContent())!);
+    expect(sell1).toBeCloseTo(sell0, 1);
+    expect(hold1).toBeCloseTo(hold0, 1);
+  });
+
+  test('C3 macro CPI slider（B4）：macro 模式升 CPI + 開始分析 → hold-total 移動', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    // 切到 macro 模式（成長率來源 toggle）。
+    await page.getByRole('button', { name: /用總體情境假設模型/ }).click();
+    await calculate(page);
+    const hold0 = money((await page.getByTestId('hold-total').textContent())!);
+
+    // 展開 PredictionPanel 的「總體經濟假設」slider 區並升高 CPI。
+    await page.getByRole('button', { name: /總體經濟假設/ }).click();
+    const cpiSlider = page.getByRole('slider').first(); // 第一個 slider = 通膨率(CPI)
+    // React 受控 input 需透過 native value setter 觸發 onChange（直接 el.value 無效）。
+    await cpiSlider.evaluate((el: HTMLInputElement) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(el),
+        'value',
+      )!.set!;
+      setter.call(el, '6');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // 確認 slider 顯示值已更新（受控回寫成功 → App.macroAssumptions 已更新）。
+    await expect(
+      page.getByText('通膨率 (年均)').locator('xpath=..'),
+    ).toContainText('6.0%');
+
+    await calculate(page);
+    const hold1 = money((await page.getByTestId('hold-total').textContent())!);
+    // B4 修正：macro slider 現在真的會改變卡片 headline。
+    expect(hold1).not.toBeCloseTo(hold0, 1);
+  });
+});

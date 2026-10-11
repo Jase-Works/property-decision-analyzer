@@ -490,17 +490,20 @@ describe('FEAT-004 #8 — YearlyProjection 改名欄位 avg* 的形狀與語意'
 })
 
 describe('FEAT-003 #6 — calculateSellNow 邊界守衛', () => {
-  it('holdingYears=0（canonical 購入日為未來 → 實際持有 0 年）：annualizedReturn sentinel', () => {
-    // canonicalProperty.purchaseDate 設為未來，calculateHoldingYears clamp 到 0，
-    // 年化以實際持有年數為基準 → years=0 → sentinel。
+  it('holdingYears=0（canonical 購入日為未來）但前向 N=5：annualizedReturn 有限（-1.99%）', () => {
+    // design addendum §1.3 T1（契約更新）：A1 後現在出售以「前向 N = holdingPeriodYears」年化，
+    // 不再用「購入至今 holdingYears」。canonical N=5 → 年化有限（非 sentinel）。
+    // 重算 oracle（本次執行以引擎探針驗證）：canonical sell-now totalReturn = −19.153244、
+    // init = 200 → ((200 − 19.153244)/200)^(1/5) − 1 = −0.0199321（引擎以百分比儲存 → −1.993214%）。
+    // annualizationYears = N = 5。
     const r = calculateSellNow(
       canonicalProperty,
       canonicalFinancial,
       canonicalScenario,
       canonicalMarketData,
     )
-    expect(Number.isNaN(r.annualizedReturn)).toBe(true)
-    expect(r.annualizedReturn).not.toBe(Infinity)
+    expect(r.annualizedReturn).toBeCloseTo(-1.993214, 5)
+    expect(r.annualizationYears).toBe(5)
     // 其餘欄位有限
     expect(
       allFinite([
@@ -853,9 +856,10 @@ describe('P1 — macro slider 推動 headline（Oracle A）', () => {
     expect(hold.breakdown.lines.length).toBeGreaterThan(0)
     expect(Number.isFinite(sell.annualizationYears)).toBe(true)
     expect(sell.breakdown.lines.length).toBeGreaterThan(0)
-    // 右卡年化基準 = 持有情境年數 5；左卡 = 購入至今 ≈ 8（兩者不同視野）
+    // design addendum §1.3 T3（契約更新）：A1 後左右卡同視野 = 持有/未來 5
+    //（舊契約為左卡「購入至今 ≈ 8」的 backward basis，已廢止）。
     expect(hold.annualizationYears).toBeCloseTo(5, 10)
-    expect(sell.annualizationYears).toBeGreaterThan(6)
+    expect(sell.annualizationYears).toBe(5)
   })
 })
 
@@ -1003,19 +1007,16 @@ describe('P2 — RIGHT card reconciles (Oracle B)', () => {
 // FEAT-003 P3 — annualized basis labeled (Oracle C) + MED-1 companion copy
 // ===========================================
 //
-// design §4 / §7 Oracle C：左卡（現在出售）年化以「購入至今」實際持有年數為基準，
-// 右卡（持有出租）年化以「情境持有年數」為基準。兩張卡並排顯示不同視野的年化
-// 若不標註會誤導，故 annualizationYears 必須分別帶上正確基準且彼此不同。
-//
-// Scope lock（design §11.3 / NIT-3）：此處只鎖「有標註的 different-basis」欄位
-// （sellNow.annualizationYears ≈ 購入至今、holdAndRent.annualizationYears = 情境年數、
-// 兩者不同）。§4.2 的 optional same-horizon 年化配對刻意「不」在此斷言、保持
-// non-blocking、可缺席。
+// design addendum §0/§1.3（契約更新，取代舊 §4 Oracle C）：單一前向視野——
+// 左卡（現在出售）與右卡（持有出租）年化「均」以未來 N = scenario.holdingPeriodYears
+// 為基準。「購入至今」為沉沒期間，不作為決策年化基準。因此兩卡 annualizationYears
+// 相等（= N），不再是舊的 different-basis 契約。
 //
 // MED-1 companion copy：Vitest 為 environment:'node'、無 DOM，無法 render React，
-// 因此改以「引擎 breakdown 字串包含必備兩視野註記子字串」來鎖定該文案不會被
+// 因此改以「引擎 breakdown 字串包含必備單一視野註記子字串」來鎖定該文案不會被
 // 悄悄移除（左卡 sellNow.breakdown 的某行 note/formula 或總公式必含
-// '兩者時間基準不同，故指數不同'）。元件只是逐字 render 這個引擎字串。
+// '購入至今為沉沒期間'，且不得再含舊的 '兩者時間基準不同，故指數不同'）。
+// 元件只是逐字 render 這個引擎字串。
 
 describe('P3 — annualized basis labeled (Oracle C)', () => {
   // purchaseDate ≈ 3.6 年前（固定負偏移，不受執行時刻影響）→ 左卡年化基準 ≈ 3.6。
@@ -1047,29 +1048,31 @@ describe('P3 — annualized basis labeled (Oracle C)', () => {
     canonicalMarketData,
   )
 
-  it('左卡 annualizationYears ≈ 3.6（購入至今）', () => {
-    expect(sellNow.annualizationYears).toBeCloseTo(3.6, 1)
+  it('左卡 annualizationYears === 1（前向 N = holdingPeriodYears）', () => {
+    // design addendum §1.3 T4（契約更新）：A1 後左卡年化基準 = 前向 N（scenarioC.holdingPeriodYears=1），
+    // 不再是「購入至今 ≈ 3.6」的 backward basis。
+    expect(sellNow.annualizationYears).toBe(1)
   })
 
   it('右卡 annualizationYears === 1（持有情境年數）', () => {
     expect(holdAndRent.annualizationYears).toBe(1)
   })
 
-  it('兩卡年化基準不同（避免 UI 顯示相同視野而誤導）', () => {
-    expect(sellNow.annualizationYears).not.toBeCloseTo(
-      holdAndRent.annualizationYears,
-      1,
-    )
+  it('兩卡年化基準相同（單一前向視野）', () => {
+    // design addendum §1.3 T5（契約更新/反轉）：A1 後兩卡年化基準相等（皆 = 前向 N = 1）。
+    expect(sellNow.annualizationYears).toBe(holdAndRent.annualizationYears)
+    expect(sellNow.annualizationYears).toBe(1)
   })
 
-  it('MED-1 companion copy：左卡 breakdown 含必備兩視野註記子字串（.ts 鎖定，不可被悄悄移除）', () => {
-    // 把左卡 breakdown 的所有可見字串（各行 formula/note + 總公式）串起來，
-    // 斷言含設計 §4.2 / MED-1 強制文案的關鍵子字串。
+  it('MED-1 companion copy：左卡 breakdown 含必備單一視野註記子字串（.ts 鎖定，不可被悄悄移除）', () => {
+    // design addendum §1.3 T6（契約更新/反轉）：A1/A2 後左卡 breakdown 必含
+    // '購入至今為沉沒期間'（單一前向視野），且不得再含舊的 '兩者時間基準不同'。
     const copyBlob =
       sellNow.breakdown.lines
         .map((l) => `${l.formula} ${l.note ?? ''}`)
         .join(' ') + ` ${sellNow.breakdown.totalFormula}`
-    expect(copyBlob).toContain('兩者時間基準不同，故指數不同')
+    expect(copyBlob).toContain('購入至今為沉沒期間')
+    expect(copyBlob).not.toContain('兩者時間基準不同')
   })
 })
 
@@ -1250,12 +1253,16 @@ describe('P4 — formula string == engine value (Oracle D)', () => {
     expect(Number.isFinite(canonicalHold.annualizationYears)).toBe(true)
   })
 
-  it('年化 sentinel 路徑：canonical sell-now（holdingYears=0）年化非有限 → formula 以 — 呈現、不外洩 NaN', () => {
-    // canonical purchaseDate = 未來日 → holdingYears=0 → annualizationYears=0 → 年化 sentinel。
+  it('年化有限路徑：canonical sell-now（holdingYears=0 但前向 N=5）年化有限（-1.99%）、formula 不外洩 NaN', () => {
+    // design addendum §1.3 T7（契約更新/反轉）：canonical purchaseDate = 未來日 → holdingYears=0，
+    // 但 annualizationYears = 前向 N = canonicalScenario.holdingPeriodYears = 5 → 年化「有限」（非 sentinel）。
+    // oracle（本次執行以引擎探針驗證）：((200 − 19.153244)/200)^(1/5) − 1 = −0.0199321
+    //（引擎以百分比儲存 → −1.993214%）。
     const leftAnn = canonicalSellNow.breakdown.lines.find((l) => l.id === 'sellNow.annualized')
     expect(leftAnn).toBeDefined()
-    expect(Number.isFinite(leftAnn!.value)).toBe(false) // sentinel（NaN）
-    expect(leftAnn!.formula).toContain('—')
+    expect(leftAnn!.value).toBeCloseTo(-1.993214, 5) // 有限（非 sentinel）
+    expect(leftAnn!.formula).toContain(`${leftAnn!.value.toFixed(2)}%`) // 含 fp(annualized)，非 '—'
+    expect(leftAnn!.formula).not.toContain('—')
     expect(leftAnn!.formula).not.toContain('NaN')
     expect(leftAnn!.formula).not.toContain('Infinity')
   })
@@ -1281,5 +1288,60 @@ describe('P4 — formula string == engine value (Oracle D)', () => {
     // manual（canonical 未設 growthSource）→ 不附 macro 註記（不得誤導）。
     const lineManual = canonicalHold.breakdown.lines.find((l) => l.id === 'hold.futureSellingPrice')
     expect(lineManual!.note ?? '').not.toContain('總體情境假設模型')
+  })
+})
+
+// ===========================================
+// FEAT-A1 — 單一前向視野年化契約（design addendum §0 / §1 / §5.1）
+// ===========================================
+//
+// 契約：現在出售與持有出租「均」以未來 N 年（= scenario.holdingPeriodYears）年化。
+// 「購入至今」是沉沒期間，不作為決策年化基準。此 describe 鎖定修正後的誠實年化，
+// 並以純數學手驗 investigation worked example（init 321 / total 182.6）。
+
+describe('FEAT-A1 — 單一前向視野年化（design addendum §0/§1）', () => {
+  it('純公式手驗：investigation worked example 以未來 N=5 年化 = 9.42%（非 backward 1/3.6 的 13.33%）', () => {
+    // 誠實基準（前向 N=5）：((321.0 + 182.6) / 321.0)^(1/5) − 1 = 0.094249…（9.42% @2dp）
+    const honest = ((321.0 + 182.6) / 321.0) ** (1 / 5) - 1
+    expect(honest).toBeCloseTo(0.094249, 5)
+    // 被消滅的 bug（backward 1/3.6 購入至今）：((321.0+182.6)/321.0)^(1/3.6) − 1
+    //   = 0.133256…（13.33%）。forward-N 複利再以較小 backward 指數年化會「膨脹」利率。
+    const buggy = ((321.0 + 182.6) / 321.0) ** (1 / 3.6) - 1
+    expect(buggy).toBeCloseTo(0.133256, 5)
+    expect(honest).toBeLessThan(buggy) // 修正後數字變小（不再虛高）
+  })
+
+  it('同前向視野不變量（B1/C5）：左右卡年化基準皆 === scenario.holdingPeriodYears', () => {
+    // 一般有限 fixture（canonical N=5）：兩卡 annualizationYears 必須相等且 = N。
+    const sell = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      canonicalScenario,
+      canonicalMarketData,
+    )
+    const hold = calculateHoldAndRent(
+      canonicalProperty,
+      canonicalFinancial,
+      canonicalScenario,
+      canonicalMarketData,
+    )
+    expect(sell.annualizationYears).toBe(canonicalScenario.holdingPeriodYears)
+    expect(hold.annualizationYears).toBe(canonicalScenario.holdingPeriodYears)
+    expect(sell.annualizationYears).toBe(hold.annualizationYears)
+  })
+
+  it('前向視野 N=0 哨兵（引擎專用；UI min=1）：sell-now 年化 sentinel、annualizationYears=0', () => {
+    // 與 T1 不同：T1 是 holdingYears=0 但 N=5（有限）。此處強制 N=0 → forward 守衛
+    //（years<=0 → NaN）觸發，年化 sentinel，但其餘欄位仍有限。
+    const sell = calculateSellNow(
+      canonicalProperty,
+      canonicalFinancial,
+      { ...canonicalScenario, holdingPeriodYears: 0 },
+      canonicalMarketData,
+    )
+    expect(Number.isNaN(sell.annualizedReturn)).toBe(true)
+    expect(sell.annualizationYears).toBe(0)
+    expect(Number.isFinite(sell.totalReturn)).toBe(true)
+    expect(Number.isFinite(sell.netProceeds)).toBe(true)
   })
 })

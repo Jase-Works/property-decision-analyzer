@@ -370,6 +370,8 @@ function App() {
                 },
                 macro: macroAssumptions,
               }}
+              macroAssumptions={macroAssumptions}
+              onMacroAssumptionsChange={setMacroAssumptions}
             />
           </div>
         )}
