@@ -49,6 +49,33 @@ export function formatPercentBreakdown(value: number): string {
 /** 內部簡寫：百分比格式化（供引擎建構年化行公式字串）。 */
 const fp = (v: number): string => formatPercentBreakdown(v);
 
+/**
+ * 流動性折價 note（含 D5 型別化件數來源的誠實標示；design §5）。
+ *
+ *   - 未套用折價 → 「未套用流動性折價」。
+ *   - 有套用：
+ *       型別化成功（countsBasis==='byType' 且有房屋類型）→ 「依{type}成交件數…」；
+ *       回退不分類型（basisLabel 存在，例「流動性以不分類型件數估算」）→ 併入該標示；
+ *       其餘 → 既有通則「高流動性區折價小…」。
+ *
+ * 僅組字串、不做任何算術（折價值已由 liquidity.ts 解出並 thread 進 scenario.liquidity）。
+ */
+function liquidityNote(scenario: ScenarioData, appliedPct: number): string {
+  if (!(appliedPct > 0)) return '未套用流動性折價';
+  const base = '高流動性區折價小（成交件數多→百分位高→折價%低）';
+  const typeName = scenario.houseTypeProfile?.type;
+  const basis = scenario.liquidity?.countsBasis;
+  const basisLabel = scenario.liquidity?.basisLabel;
+  if (basis === 'byType' && typeName) {
+    return `${base}；依「${typeName}」成交件數估算流動性`;
+  }
+  if (basisLabel) {
+    // 型別化回退：併入 AC-006.6 誠實標示。
+    return `${base}；${basisLabel}`;
+  }
+  return base;
+}
+
 // ===========================================
 // 常數設定
 // ===========================================
@@ -367,9 +394,9 @@ export function calculateSellNow(
       value: estimatedSellingPrice,
       unit: '萬',
       formula: `毛價 ${f(grossSellingPrice)} × (1 − 流動性折價 ${appliedLiquidityDiscountPct}%) = ${f(estimatedSellingPrice)}`,
-      note: appliedLiquidityDiscountPct > 0
-        ? '高流動性區折價小（成交件數多→百分位高→折價%低）'
-        : '未套用流動性折價',
+      // 流動性折價 note + D5 型別化件數來源（design §5）：型別化成功 → 「依{type}件數」；
+      // 回退不分類型 → 「以不分類型件數估算」（scenario.liquidity.basisLabel）。
+      note: liquidityNote(scenario, appliedLiquidityDiscountPct),
     },
     {
       id: 'sellNow.transactionCosts',
@@ -391,7 +418,9 @@ export function calculateSellNow(
       value: capitalGainsTax,
       unit: '萬',
       formula: `max(售價 ${f(estimatedSellingPrice)} − 購入價 ${f(property.purchasePrice)}, 0) × 稅率 ${getCapitalGainsTaxRate(holdingYears) * 100}% = ${f(capitalGainsTax)}`,
-      note: `持有 ${f(holdingYears)} 年`,
+      // D6 稅基註記（AC-008.5）：稅基 = 售價 − 購入價，未扣可抵減的取得成本/改良費用
+      // （仲介費、契稅、代書費、裝修等），為保守估計（偏高）；精確稅基屬 Phase 2。
+      note: `持有 ${f(holdingYears)} 年；稅基 = 售價 − 購入價，未扣可抵減取得成本/改良費用，為保守估計（偏高），精確稅基屬 Phase 2`,
     },
     {
       id: 'sellNow.netProceeds',
@@ -656,6 +685,8 @@ export function calculateHoldAndRent(
       value: futureCapitalGainsTax,
       unit: '萬',
       formula: `max(未來售價 ${f(futureSellingPrice)} − 購入價 ${f(property.purchasePrice)}, 0) × ${futureTaxRate * 100}% = ${f(futureCapitalGainsTax)}`,
+      // D6 稅基註記（AC-008.5）：同 SELL，稅基未扣可抵減取得成本/改良費用，為保守估計（偏高）。
+      note: '稅基 = 未來售價 − 購入價，未扣可抵減取得成本/改良費用，為保守估計（偏高），精確稅基屬 Phase 2',
     },
     {
       id: 'hold.remainingLoan',
@@ -983,16 +1014,23 @@ export function calculateAnalysis(
   //   兩路徑共用同一前向視野 N = scenario.holdingPeriodYears。
   const N = scenario.holdingPeriodYears;
   const sellEW = sellEndWealth(sellNow, scenario.alternativeInvestmentReturn, N);
+  // D1：HOLD 慣例由 scenario.idleCashConvention 決定（預設 'nominal' V1，重現既有基準）。
   const holdEW = holdEndWealth(
     holdAndRent,
-    'nominal',
+    scenario.idleCashConvention ?? 'nominal',
     scenario.alternativeInvestmentReturn,
-    N
+    N,
+    holdAndRent.yearlyNetRentalCF
   );
 
   // 建議（design §1.7/§4.4）：對稱期末財富 + 絕對金額具名門檻 NEUTRAL_BAND_WAN。
   // 取代舊的「holdAndRent.totalReturn − sellNow.totalReturn」+ 相對 5% 偏誤邏輯。
   const recommendation = decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN);
+
+  // 期末財富 / 房屋類型 / 貸款方案 FormulaLines（design §5）：engine-sourced，於此附加到
+  // 兩卡 breakdown。數字一律以本函數自身 local（sellEW/holdEW、resolvedLoan 等）透過
+  // f()/fp() 內插 → 與計算同源、不漂移；ResultsPanel 純 render（不做算術）。
+  appendEndWealthAndMetaLines(sellNow, holdAndRent, sellEW, holdEW, scenario, N);
 
   return {
     sellNow,
@@ -1003,4 +1041,158 @@ export function calculateAnalysis(
     breakEvenYears,
     yearlyProjections,
   };
+}
+
+/**
+ * 附加「期末財富 + 房屋類型 + 貸款方案」FormulaLines 到兩卡 breakdown（design §5）。
+ *
+ * anti-drift 契約：每行 formula 字串「最後一個數字」= f(line.value)（萬元行）或 fp(value)
+ *（%行）；代入的數字全部來自引擎已算出的 local（sellEW/holdEW/scenario.resolvedLoan…），
+ * 不另行重算。ResultsPanel 以 id 讀取並純 render。
+ *
+ * 冪等性：以 id 去重，避免同一結果物件被重複 calculateAnalysis 時堆疊重複行。
+ */
+function appendEndWealthAndMetaLines(
+  sellNow: SellNowResult,
+  holdAndRent: HoldAndRentResult,
+  sellEW: EndWealthResult,
+  holdEW: EndWealthResult,
+  scenario: ScenarioData,
+  years: number,
+): void {
+  const alt = scenario.alternativeInvestmentReturn;
+  const convention: IdleCashConvention = scenario.idleCashConvention ?? 'nominal';
+
+  // --- SELL：期末財富 + CAGR ---
+  const sellNetProceeds = sellNow.netProceeds;
+  const sellLines: FormulaLine[] = [
+    {
+      id: 'sellNow.endWealth',
+      label: '期末總財富',
+      value: sellEW.endWealth,
+      unit: '萬',
+      formula: `淨變現 ${f(sellNetProceeds)} × (1 + 股市報酬率 ${alt}%)^${years} = ${f(sellEW.endWealth)}`,
+      note: '賣掉的錢投入股市複利，是 SELL 路徑的本質（不是外加項）',
+    },
+    {
+      id: 'sellNow.endWealthCagr',
+      label: '期末財富年化 (CAGR)',
+      value: sellEW.cagr,
+      unit: '%',
+      formula: `(期末財富 ${f(sellEW.endWealth)} / 初始 ${f(sellEW.initialInvestment)})^(1/${years}) − 1 = ${fp(sellEW.cagr)}（以未來 ${years} 年計）`,
+      note: `以未來 ${years} 年計（次要資訊；headline 為期末總財富）`,
+    },
+  ];
+
+  // --- HOLD：期末財富（V1/V2 慣例）+ CAGR ---
+  const propertyNetAtN =
+    holdAndRent.futureSellingPrice -
+    holdAndRent.futureTransactionCosts -
+    holdAndRent.futureCapitalGainsTax -
+    holdAndRent.remainingLoan;
+  const holdLines: FormulaLine[] = [];
+  if (convention === 'reinvest') {
+    const reinvested = holdEW.endWealth - propertyNetAtN; // = Σ CF_y×(1+r)^(N−y)（引擎同源）
+    holdLines.push({
+      id: 'hold.endWealth',
+      label: '期末總財富',
+      value: holdEW.endWealth,
+      unit: '萬',
+      formula: `房產期末淨值 ${f(propertyNetAtN)} + 再投資淨租金 ${f(reinvested)} = ${f(holdEW.endWealth)}`,
+      note: '慣例 V2（再投資）：持有期間每年淨租金各自以股市報酬率複利 → 與 SELL 閒置現金嚴格對稱（代價：多一層假設、較難手算）',
+    });
+  } else {
+    const netRentalCF = holdEW.endWealth - propertyNetAtN; // = 名目加總淨租金（引擎同源）
+    holdLines.push({
+      id: 'hold.endWealth',
+      label: '期末總財富',
+      value: holdEW.endWealth,
+      unit: '萬',
+      formula: `房產期末淨值 ${f(propertyNetAtN)} + 淨租金 ${f(netRentalCF)} = ${f(holdEW.endWealth)}`,
+      note: '慣例 V1（名目，預設）：持有期間淨租金以名目加總、未假設再投資；若要與 SELL 閒置現金對稱，見設定「淨租金再投資 (V2)」',
+    });
+  }
+  holdLines.push({
+    id: 'hold.endWealthCagr',
+    label: '期末財富年化 (CAGR)',
+    value: holdEW.cagr,
+    unit: '%',
+    formula: `(期末財富 ${f(holdEW.endWealth)} / 初始 ${f(holdEW.initialInvestment)})^(1/${years}) − 1 = ${fp(holdEW.cagr)}（以持有 ${years} 年計）`,
+    note: `以持有 ${years} 年計（次要資訊；headline 為期末總財富）`,
+  });
+
+  // --- 房屋類型（D3）：type + definition + beta 標示 ---
+  const htp = scenario.houseTypeProfile;
+  const metaLines: FormulaLine[] = [];
+  if (htp) {
+    metaLines.push({
+      id: 'property.houseType',
+      label: '房屋類型',
+      value: 0,
+      unit: '',
+      formula: `類型 ${htp.type}（${htp.definition}）${htp.isBeta ? '；beta：資料較少，僅供參考' : ''}`,
+      note: htp.isBeta ? '此類型資料較少，數據僅供參考' : undefined,
+    });
+  }
+
+  // --- 貸款方案（D2）：program/source/LTV/rate/cap + 待確認佔位值；混合貸款 loanBlend ---
+  const loanProfile = scenario.loanProfile;
+  const resolved = scenario.resolvedLoan;
+  if (loanProfile && resolved) {
+    const general = { defaultLtvPct: 70, defaultRatePct: 2.2 }; // 一般貸款補足參數（§4.6；僅供 blend 文案）
+    // 實際採用方案（適用性回退後可能為「一般貸款」）
+    const appliedProgram = resolved.appliedProgram;
+    const overrides = scenario.loanOverrides;
+    // 顯示的 LTV/利率/額度上限：覆寫優先，否則取採用方案的預設。
+    const ltvPct = overrides?.ltvPct ?? loanProfile.defaultLtvPct;
+    const ratePct = overrides?.ratePct ?? loanProfile.defaultRatePct;
+    const capWan = overrides?.cap ?? loanProfile.loanCapWan;
+    const capStr = Number.isFinite(capWan) ? `${f(capWan)}` : '無上限';
+    const verifiedTag = loanProfile.verified ? '' : '（待確認佔位值，以實際核貸為準）';
+    const revertNote = resolved.applicabilityReverted
+      ? `此優惠一般限自用住宅，${htp ? htp.type : '所選類型'} 通常不適用，已自動回退「一般貸款」參數`
+      : undefined;
+    metaLines.push({
+      id: 'financial.loanProgram',
+      label: '貸款方案',
+      value: 0,
+      unit: '',
+      // 顯示實際採用方案（回退後為一般貸款）；若回退，另於 note 說明原因。
+      formula: `方案 ${appliedProgram}（${loanProfile.source}）；LTV ${ltvPct}% / 利率 ${ratePct}% / 額度上限 ${capStr} 萬${verifiedTag}`,
+      note: revertNote,
+    });
+    // 混合貸款行（design §5）：loanAmount 超過方案額度上限、以一般貸款補足時顯示。
+    // 偵測：blendedRate 與方案利率不同（且未回退）→ 混合。
+    const isBlended =
+      !resolved.applicabilityReverted &&
+      Number.isFinite(capWan) &&
+      resolved.loanAmount > capWan + 1e-9;
+    if (isBlended) {
+      const capPart = capWan;
+      const excessPart = resolved.loanAmount - capWan;
+      metaLines.push({
+        id: 'financial.loanBlend',
+        label: '混合貸款',
+        value: resolved.blendedRate,
+        unit: '%',
+        formula: `方案額度 ${f(capPart)} 萬@${ratePct}% + 一般補足 ${f(excessPart)} 萬@${general.defaultRatePct}% → 加權利率 ${fp(resolved.blendedRate)}`,
+        note: '超過方案額度上限部分以一般貸款補足，利率為本金加權',
+      });
+    }
+  }
+
+  // 冪等附加（以 id 去重）。
+  pushUniqueLines(sellNow.breakdown.lines, [...sellLines, ...metaLines]);
+  pushUniqueLines(holdAndRent.breakdown.lines, [...holdLines, ...metaLines]);
+}
+
+/** 將 lines 以 id 去重後附加到 target（已存在的 id 不重複加）。 */
+function pushUniqueLines(target: FormulaLine[], lines: FormulaLine[]): void {
+  const seen = new Set(target.map((l) => l.id));
+  for (const line of lines) {
+    if (!seen.has(line.id)) {
+      target.push(line);
+      seen.add(line.id);
+    }
+  }
 }

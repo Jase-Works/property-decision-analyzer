@@ -159,6 +159,31 @@ export interface ScenarioData {
    * CPI/薪資/人口 數值）。不參與計算，只用於誠實標示（§1.5）。
    */
   macroAssumptions?: MacroAssumptions;
+  /**
+   * HOLD 側閒置現金流慣例（D1；design §1.4/§1.5）。未提供 → 'nominal'（V1，預設，
+   * 重現既有基準）。'reinvest'（V2）時 holdEndWealth 以逐年淨租金各自複利。
+   * 僅影響 HOLD 期末財富與其 breakdown 行；SELL 不受影響。
+   */
+  idleCashConvention?: IdleCashConvention;
+  /**
+   * 選定的房屋使用類型 profile（D3；可選）。供 calculateAnalysis 建構
+   * `property.houseType` breakdown 行（type + definition + beta 標示）。
+   * 不參與任何算術（型別化件數/價格由 MCP 層於 App 解析後 thread 進 marketData/liquidity）。
+   */
+  houseTypeProfile?: HouseTypeProfile;
+  /**
+   * 使用者選擇的貸款方案 profile（D2；可選，供 breakdown 顯示 program/source/
+   * verified 旗標）。實際驅動模型的 loanAmount/利率由 App 以 resolveLoan 推得後，
+   * 寫入 FinancialData.loanAmount / loanInterestRate；此處僅供誠實標示。
+   */
+  loanProfile?: LoanProgramProfile;
+  /**
+   * resolveLoan 的解析結果（D2；可選，供 breakdown 顯示 LTV/利率/額度上限、
+   * 混合貸款（loanBlend）與適用性回退（applicabilityReverted）狀態）。
+   */
+  resolvedLoan?: ResolvedLoan;
+  /** resolveLoan 使用的有效覆寫（可選，供 breakdown 顯示實際 LTV/利率/cap）。 */
+  loanOverrides?: LoanOverrides;
 }
 
 // ===========================================

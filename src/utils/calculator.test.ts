@@ -25,6 +25,8 @@ import {
   NEUTRAL_BAND_WAN,
 } from './calculator'
 import { resolveGrowthRates, getScenarioAssumptions } from './predictor'
+import { HOUSE_TYPE_PROFILES } from './houseType'
+import { LOAN_PROGRAM_PROFILES, resolveLoan } from './loanProgram'
 import type {
   PropertyData,
   FinancialData,
@@ -1650,5 +1652,193 @@ describe('RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/�
       result.holdEndWealth!.initialInvestment + result.holdAndRent.totalReturn,
       6,
     )
+  })
+})
+
+// ===========================================
+// FEAT-004 — 期末財富 / 房屋類型 / 貸款方案 FormulaLines anti-drift（design §5）
+// ===========================================
+//
+// FEAT-004 把 headline 升級為「期末總財富」，並新增一批 engine-sourced FormulaLines：
+//   SELL：sellNow.endWealth / sellNow.endWealthCagr
+//   HOLD：hold.endWealth / hold.endWealthCagr（含 V1/V2 慣例註記）
+//   房屋類型：property.houseType（type + definition + beta tag）
+//   貸款方案：financial.loanProgram（program/source/LTV/rate/cap + 待確認佔位值）
+//   貸款混合：financial.loanBlend（混合貸款時）
+//   稅基註記（D6/AC-008.5）：capitalGainsTax 行 note 擴充「未扣可抵減…保守（偏高）」
+//
+// 這些行由 calculateAnalysis 從引擎自身 local（sellEW/holdEW、houseTypeProfile、
+// resolvedLoan 等）內插（f()/fp() 同源），ResultsPanel 純 render（anti-drift）。
+// 本 describe 以 design §2 的 msg-8 fixture（design2*）為 oracle，鎖定：
+//   (1) 新行存在於 calculateAnalysis 的 breakdown（以 id 取得）。
+//   (2) 萬元行 anti-drift：formula 末尾數字 == f(line.value)。
+//   (3) 可見行加總對帳到 headline 期末財富（V1 與 V2，顯示容差 ≤ 0.1）。
+//   (4) D6 稅基註記出現在兩卡 capitalGainsTax 行 note。
+
+/** 從 formula 字串取「最後一個數字」（FEAT-004 區域本地副本，去千分位、支援負號/小數）。 */
+function lastNumF004(formula: string): number {
+  const matches = formula.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/g)
+  if (!matches || matches.length === 0) return NaN
+  return parseFloat(matches[matches.length - 1])
+}
+/** 萬元 1-dp 格式化後 parse 回數字（對齊引擎 f()）。 */
+function f1F004(value: number): number {
+  return parseFloat(
+    value
+      .toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+      .replace(/,/g, ''),
+  )
+}
+
+describe('FEAT-004 — 期末財富/房屋類型/貸款方案 FormulaLines（design §5 anti-drift）', () => {
+  // 以 design §2 fixture（msg-8）為 oracle。房屋類型用「商業用」（非自用，isBeta=false）、
+  // 貸款方案選「新青安」（selfUseOnly=true）→ 適用性回退一般貸款（demonstrates loanBlend/notice）。
+  // 但為先鎖定「一般」路徑的 loanProgram 行，這裡用「住家用」+「新青安」（自用、不回退）。
+  const houseTypeProfile = HOUSE_TYPE_PROFILES['住家用']
+  const program = '新青安' as const
+  const resolvedLoan = resolveLoan(
+    design2Property.purchasePrice,
+    program,
+    undefined,
+    houseTypeProfile,
+  )
+  const loanProfile = LOAN_PROGRAM_PROFILES[program]
+
+  // 以 resolvedLoan 餵進 financial（loanAmount + blendedRate），並把房屋類型/方案資訊
+  // thread 進 scenario（供 calculateAnalysis 建構新 FormulaLines）。
+  const financialWithLoan: FinancialData = {
+    ...design2Financial,
+    loanAmount: resolvedLoan.loanAmount,
+    loanInterestRate: resolvedLoan.blendedRate,
+  }
+  const scenarioV1: ScenarioData = {
+    ...design2Scenario,
+    idleCashConvention: 'nominal',
+    houseTypeProfile,
+    loanProfile,
+    resolvedLoan,
+  }
+  const scenarioV2: ScenarioData = { ...scenarioV1, idleCashConvention: 'reinvest' }
+
+  const resultV1 = calculateAnalysis(design2Property, financialWithLoan, scenarioV1, null)
+  const resultV2 = calculateAnalysis(design2Property, financialWithLoan, scenarioV2, null)
+
+  const sellLine = (id: string) =>
+    resultV1.sellNow.breakdown.lines.find((l) => l.id === id)
+  const holdLine = (id: string) =>
+    resultV1.holdAndRent.breakdown.lines.find((l) => l.id === id)
+
+  // --- (1) 新行存在 ---
+  it('SELL breakdown 含 sellNow.endWealth / sellNow.endWealthCagr 行', () => {
+    expect(sellLine('sellNow.endWealth')).toBeDefined()
+    expect(sellLine('sellNow.endWealthCagr')).toBeDefined()
+  })
+
+  it('HOLD breakdown 含 hold.endWealth / hold.endWealthCagr 行（endWealth 行帶 V1/V2 慣例註記）', () => {
+    const ew = holdLine('hold.endWealth')
+    expect(ew).toBeDefined()
+    expect(holdLine('hold.endWealthCagr')).toBeDefined()
+    expect(ew!.note ?? '').toMatch(/V1|V2|名目|再投資/)
+  })
+
+  it('含 property.houseType 行（type + definition + beta 標示）', () => {
+    const line = sellLine('property.houseType') ?? holdLine('property.houseType')
+    expect(line).toBeDefined()
+    expect(line!.formula).toContain('住家用')
+    expect(line!.formula).toContain(houseTypeProfile.definition)
+  })
+
+  it('含 financial.loanProgram 行（program/source/LTV/rate/cap）', () => {
+    const line = sellLine('financial.loanProgram') ?? holdLine('financial.loanProgram')
+    expect(line).toBeDefined()
+    expect(line!.formula).toContain('新青安')
+    expect(line!.formula).toContain('財政部')
+  })
+
+  // --- (2) 萬元行 anti-drift：末尾數字 == f(line.value) ---
+  it('anti-drift：sellNow.endWealth 萬元行 formula 末尾數字 == f(value) == sellEndWealth', () => {
+    const line = sellLine('sellNow.endWealth')!
+    expect(line.unit).toBe('萬')
+    expect(lastNumF004(line.formula)).toBeCloseTo(f1F004(line.value), 6)
+    expect(line.value).toBeCloseTo(resultV1.sellEndWealth!.endWealth, 6)
+  })
+
+  it('anti-drift：hold.endWealth 萬元行 formula 末尾數字 == f(value) == holdEndWealth(V1)', () => {
+    const line = holdLine('hold.endWealth')!
+    expect(line.unit).toBe('萬')
+    expect(lastNumF004(line.formula)).toBeCloseTo(f1F004(line.value), 6)
+    expect(line.value).toBeCloseTo(resultV1.holdEndWealth!.endWealth, 6)
+  })
+
+  it('anti-drift：CAGR 行（unit %）formula 末尾為 fp(value)，不外洩 NaN/Infinity', () => {
+    const sc = sellLine('sellNow.endWealthCagr')!
+    const hc = holdLine('hold.endWealthCagr')!
+    expect(sc.unit).toBe('%')
+    expect(hc.unit).toBe('%')
+    expect(sc.formula).toContain(`${sc.value.toFixed(2)}%`)
+    expect(hc.formula).toContain(`${hc.value.toFixed(2)}%`)
+    expect(sc.formula).not.toContain('NaN')
+    expect(hc.formula).not.toContain('Infinity')
+  })
+
+  // --- (3) 可見行對帳到 headline（V1 / V2）---
+  it('V1 reconcile：淨變現×(1+r)^N == SELL endWealth；propertyNetAtN + 名目淨租金 == HOLD endWealth（≤0.1）', () => {
+    // SELL：netProceeds × (1+alt/100)^N == sellEndWealth（引擎全精度）
+    const expectedSell =
+      resultV1.sellNow.netProceeds * Math.pow(1 + 5 / 100, 5)
+    expect(resultV1.sellEndWealth!.endWealth).toBeCloseTo(expectedSell, 1)
+    // HOLD V1：propertyNetAtN + netRentalCF == holdEndWealth
+    const h = resultV1.holdAndRent
+    const propertyNetAtN =
+      h.futureSellingPrice - h.futureTransactionCosts - h.futureCapitalGainsTax - h.remainingLoan
+    const netRentalCF = h.totalRentalIncome - h.totalHoldingCosts - h.totalInterestPaid
+    expect(resultV1.holdEndWealth!.endWealth).toBeCloseTo(propertyNetAtN + netRentalCF, 1)
+  })
+
+  it('V2 reconcile：propertyNetAtN + Σ CF_y×(1+r)^(N−y) == HOLD endWealth（≤0.1）', () => {
+    const h = resultV2.holdAndRent
+    const propertyNetAtN =
+      h.futureSellingPrice - h.futureTransactionCosts - h.futureCapitalGainsTax - h.remainingLoan
+    let reinvested = 0
+    const cf = h.yearlyNetRentalCF
+    const N = cf.length
+    for (let y = 1; y <= N; y++) {
+      reinvested += cf[y - 1] * Math.pow(1 + 5 / 100, N - y)
+    }
+    expect(resultV2.holdEndWealth!.endWealth).toBeCloseTo(propertyNetAtN + reinvested, 1)
+  })
+
+  // --- (4) D6 稅基註記（AC-008.5）---
+  it('D6 稅基註記：兩卡 capitalGainsTax 行 note 含「未扣可抵減」與「保守」', () => {
+    const sellTax = sellLine('sellNow.capitalGainsTax')!
+    const holdTax = holdLine('hold.futureCapitalGainsTax')!
+    expect(sellTax.note ?? '').toContain('未扣可抵減')
+    expect(sellTax.note ?? '').toContain('保守')
+    expect(holdTax.note ?? '').toContain('未扣可抵減')
+    expect(holdTax.note ?? '').toContain('保守')
+  })
+
+  // --- 適用性回退：selfUseOnly 方案 + 非自用類型 → loanProgram 行回退一般貸款 + loanBlend/notice ---
+  it('適用性回退：新青安 + 商業用 → applicabilityReverted；loanProgram 行顯示一般貸款', () => {
+    const commercial = HOUSE_TYPE_PROFILES['商業用']
+    const reverted = resolveLoan(design2Property.purchasePrice, '新青安', undefined, commercial)
+    expect(reverted.applicabilityReverted).toBe(true)
+    const finRev: FinancialData = {
+      ...design2Financial,
+      loanAmount: reverted.loanAmount,
+      loanInterestRate: reverted.blendedRate,
+    }
+    const scenRev: ScenarioData = {
+      ...design2Scenario,
+      idleCashConvention: 'nominal',
+      houseTypeProfile: commercial,
+      loanProfile: LOAN_PROGRAM_PROFILES['新青安'],
+      resolvedLoan: reverted,
+    }
+    const res = calculateAnalysis(design2Property, finRev, scenRev, null)
+    const line = res.sellNow.breakdown.lines.find((l) => l.id === 'financial.loanProgram')!
+    expect(line).toBeDefined()
+    // 回退後顯示實際採用方案「一般貸款」
+    expect(line.formula).toContain('一般貸款')
   })
 })

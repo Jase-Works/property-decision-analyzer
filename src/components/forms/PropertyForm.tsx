@@ -6,12 +6,16 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { PropertyData } from '../../types';
+import type { PropertyData, HouseUseType } from '../../types';
 import { TAIWAN_CITIES, getDistrictsByCity } from '../../data/taiwan-cities';
+import { HOUSE_USE_TYPES, HOUSE_TYPE_PROFILES } from '../../utils/houseType';
 
 interface PropertyFormProps {
   data: PropertyData;
   onChange: (data: PropertyData) => void;
+  /** 房屋使用類型（D3；對應 FUNRAISE main_use）。驅動型別化流動性/價格與貸款方案適用性。 */
+  houseType: HouseUseType;
+  onHouseTypeChange: (t: HouseUseType) => void;
 }
 
 /**
@@ -57,7 +61,7 @@ function parseAddressLocation(address: string): {
   return { city, district };
 }
 
-export function PropertyForm({ data, onChange }: PropertyFormProps) {
+export function PropertyForm({ data, onChange, houseType, onHouseTypeChange }: PropertyFormProps) {
   const [addressInput, setAddressInput] = useState('');
   const [addressParsed, setAddressParsed] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -244,6 +248,35 @@ export function PropertyForm({ data, onChange }: PropertyFormProps) {
             onChange={(e) => handleChange('purchaseDate', e.target.value)}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
           />
+        </div>
+
+        {/* 房屋使用類型（D3；main_use）。驅動型別化流動性/價格與貸款方案適用性（連動至分析結果）。 */}
+        <div className="md:col-span-2">
+          <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="house-use-type">
+            房屋使用類型
+          </label>
+          <select
+            id="house-use-type"
+            data-testid="house-type-select"
+            value={houseType}
+            onChange={(e) => onHouseTypeChange(e.target.value as HouseUseType)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          >
+            {HOUSE_USE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+                {HOUSE_TYPE_PROFILES[t].isBeta ? '（beta）' : ''}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-gray-500 mt-1" data-testid="house-type-definition">
+            {HOUSE_TYPE_PROFILES[houseType].definition}
+          </p>
+          {HOUSE_TYPE_PROFILES[houseType].isBeta && (
+            <p className="text-xs text-amber-600 mt-0.5" data-testid="house-type-beta">
+              ⚠️ beta：此類型實價登錄資料較少，流動性/價格估算僅供參考
+            </p>
+          )}
         </div>
       </div>
 

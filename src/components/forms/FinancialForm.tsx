@@ -6,14 +6,34 @@
 
 import { useState, useEffect } from 'react';
 import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
-import type { FinancialData, PropertyData, MarketData } from '../../types';
+import type {
+  FinancialData,
+  PropertyData,
+  MarketData,
+  HouseUseType,
+  LoanProgram,
+  LoanOverrides,
+} from '../../types';
+import { HOUSE_TYPE_PROFILES } from '../../utils/houseType';
+import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram';
 
 interface FinancialFormProps {
   data: FinancialData;
   onChange: (data: FinancialData) => void;
   propertyData?: PropertyData;
   marketData?: MarketData | null;
+  // D2 貸款方案（design §4.5/§4.6）：方案 + 可編輯 LTV/利率/額度上限 + 輸入模式切換。
+  houseType: HouseUseType;
+  loanProgram: LoanProgram;
+  onLoanProgramChange: (p: LoanProgram) => void;
+  loanOverrides: LoanOverrides;
+  onLoanOverridesChange: (o: LoanOverrides) => void;
+  loanInputMode: 'program' | 'manual';
+  onLoanInputModeChange: (m: 'program' | 'manual') => void;
 }
+
+/** 4 種貸款方案的下拉順序（single source of truth = LOAN_PROGRAM_PROFILES keys）。 */
+const LOAN_PROGRAMS: LoanProgram[] = ['一般貸款', '新青安', '軍公教築巢', '自購住宅利息補貼'];
 
 /**
  * 計算智慧預設值
@@ -52,9 +72,32 @@ function getSmartDefaults(propertyData?: PropertyData, marketData?: MarketData |
   return defaults;
 }
 
-export function FinancialForm({ data, onChange, propertyData, marketData }: FinancialFormProps) {
+export function FinancialForm({
+  data,
+  onChange,
+  propertyData,
+  marketData,
+  houseType,
+  loanProgram,
+  onLoanProgramChange,
+  loanOverrides,
+  onLoanOverridesChange,
+  loanInputMode,
+  onLoanInputModeChange,
+}: FinancialFormProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [defaultsApplied, setDefaultsApplied] = useState(false);
+
+  // D2：以 resolveLoan 即時解析方案 → 顯示實際採用 LTV/利率/額度上限、混合貸款、適用性回退，
+  // 並在 program 模式下即時推算 loanAmount（與 handleCalculate 用同一函數 → readout 與結果一致）。
+  const houseTypeProfile = HOUSE_TYPE_PROFILES[houseType];
+  const selectedProfile = LOAN_PROGRAM_PROFILES[loanProgram];
+  const purchasePrice = propertyData?.purchasePrice ?? 0;
+  const resolved = resolveLoan(purchasePrice, loanProgram, loanOverrides, houseTypeProfile);
+  // 有效（顯示用）LTV/利率/額度上限：覆寫優先，否則採用方案（回退後為一般貸款）預設。
+  const effLtv = loanOverrides.ltvPct ?? selectedProfile.defaultLtvPct;
+  const effRate = loanOverrides.ratePct ?? selectedProfile.defaultRatePct;
+  const effCap = loanOverrides.cap ?? selectedProfile.loanCapWan;
 
   // 當房產資料或市場資料變更時，自動填入智慧預設值
   useEffect(() => {
@@ -104,19 +147,154 @@ export function FinancialForm({ data, onChange, propertyData, marketData }: Fina
         {/* 貸款資訊區塊 */}
         <div>
           <h3 className="text-sm font-medium text-gray-600 mb-3 pb-2 border-b">貸款資訊</h3>
+
+          {/* D2 貸款方案（design §4.5/§4.6）：方案 → 可編輯 LTV/利率/額度上限 → resolveLoan →
+              兩路徑期末財富。誠實標示 verified=false 的「待確認佔位值」；適用性回退提示。 */}
+          <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
+            <label className="block text-sm font-medium text-gray-800 mb-2" htmlFor="loan-program">
+              貸款方案
+            </label>
+            <select
+              id="loan-program"
+              data-testid="loan-program-select"
+              value={loanProgram}
+              onChange={(e) => {
+                // 切換方案時清空覆寫，回到新方案的預設值（避免舊方案的覆寫殘留誤導）。
+                onLoanProgramChange(e.target.value as LoanProgram);
+                onLoanOverridesChange({});
+              }}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            >
+              {LOAN_PROGRAMS.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+            <p className="text-xs text-gray-500 mt-1" data-testid="loan-program-source">
+              來源：{selectedProfile.source}
+              {!selectedProfile.verified && (
+                <span className="text-amber-600"> ·（部分為待確認佔位值，以實際核貸為準）</span>
+              )}
+            </p>
+
+            {/* 輸入模式切換（Q6「兩個都做成可切換」）：方案推算 vs 自訂金額 */}
+            <div className="mt-3 inline-flex rounded-lg border border-emerald-300 overflow-hidden" role="group" aria-label="貸款輸入模式">
+              <button
+                type="button"
+                data-testid="loan-mode-program"
+                aria-pressed={loanInputMode === 'program'}
+                onClick={() => onLoanInputModeChange('program')}
+                className={`px-3 py-1.5 text-sm transition-colors ${
+                  loanInputMode === 'program' ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                依方案 LTV 推算
+              </button>
+              <button
+                type="button"
+                data-testid="loan-mode-manual"
+                aria-pressed={loanInputMode === 'manual'}
+                onClick={() => onLoanInputModeChange('manual')}
+                className={`px-3 py-1.5 text-sm transition-colors border-l border-emerald-300 ${
+                  loanInputMode === 'manual' ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                自訂貸款金額
+              </button>
+            </div>
+
+            {/* 可編輯 LTV / 利率 / 額度上限（三者皆驅動 resolveLoan；design §4.6）。
+                僅在「依方案 LTV 推算」模式顯示——此模式下三者真正驅動 loanAmount→兩路徑期末財富；
+                自訂金額模式請直接編輯下方「貸款金額」，不另顯示 LTV/利率/額度上限（避免 inert 控制）。 */}
+            {loanInputMode === 'program' && (
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">貸款成數 LTV（%）</label>
+                <input
+                  type="number"
+                  data-testid="loan-ltv-input"
+                  value={effLtv}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    onLoanOverridesChange({ ...loanOverrides, ltvPct: Number.isFinite(v) ? v : undefined });
+                  }}
+                  min="0"
+                  max="100"
+                  step="1"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">方案利率（%）</label>
+                <input
+                  type="number"
+                  data-testid="loan-rate-input"
+                  value={effRate}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    onLoanOverridesChange({ ...loanOverrides, ratePct: Number.isFinite(v) ? v : undefined });
+                  }}
+                  min="0"
+                  step="0.01"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">額度上限（萬，空=無上限）</label>
+                <input
+                  type="number"
+                  data-testid="loan-cap-input"
+                  value={Number.isFinite(effCap) ? effCap : ''}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    onLoanOverridesChange({ ...loanOverrides, cap: Number.isFinite(v) ? v : Infinity });
+                  }}
+                  placeholder="無上限"
+                  min="0"
+                  step="10"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+            </div>
+            )}
+
+            {/* resolveLoan readout：實際採用方案 + 推算貸款額 + 頭期款（與分析結果同源）。 */}
+            {loanInputMode === 'program' && purchasePrice > 0 && (
+              <p className="text-xs text-emerald-800 mt-2" data-testid="loan-resolved-readout">
+                推算貸款額 {resolved.loanAmount.toFixed(1)} 萬 · 加權利率 {resolved.blendedRate.toFixed(3)}% ·
+                頭期款 {resolved.initialInvestment.toFixed(1)} 萬
+              </p>
+            )}
+
+            {/* 適用性回退提示（AC-005.7）：selfUseOnly 方案 + 非自用類型 → 回退一般貸款 */}
+            {resolved.applicabilityReverted && (
+              <p className="text-xs text-red-600 mt-1" data-testid="loan-applicability-notice">
+                ⚠️ 此優惠一般限自用住宅，「{houseType}」通常不適用，已自動回退「一般貸款」參數計算
+              </p>
+            )}
+
+            {/* 誠實標示（AC-005.6）：verified=false → note 掛「待確認佔位值」 */}
+            <p className="text-[11px] text-gray-400 mt-1" data-testid="loan-program-note">
+              {selectedProfile.note}
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* 貸款金額 */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 貸款金額（萬元） <span className="text-red-500">*</span>
+                {loanInputMode === 'program' && (
+                  <span className="ml-1 text-xs font-normal text-gray-400">（方案模式：由 LTV 推算，此欄僅供顯示，不影響計算）</span>
+                )}
               </label>
               <input
                 type="number"
-                value={data.loanAmount || ''}
+                value={loanInputMode === 'program' ? parseFloat(resolved.loanAmount.toFixed(1)) : (data.loanAmount || '')}
                 onChange={(e) => handleChange('loanAmount', parseFloat(e.target.value) || 0)}
+                disabled={loanInputMode === 'program'}
                 placeholder="例如：1000"
                 min="0"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
               />
             </div>
 
@@ -124,15 +302,19 @@ export function FinancialForm({ data, onChange, propertyData, marketData }: Fina
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 貸款利率（%）
+                {loanInputMode === 'program' && (
+                  <span className="ml-1 text-xs font-normal text-gray-400">（方案模式：採方案/加權利率，此欄僅供顯示，不影響計算）</span>
+                )}
               </label>
               <input
                 type="number"
-                value={data.loanInterestRate || ''}
+                value={loanInputMode === 'program' ? parseFloat(resolved.blendedRate.toFixed(3)) : (data.loanInterestRate || '')}
                 onChange={(e) => handleChange('loanInterestRate', parseFloat(e.target.value) || 0)}
+                disabled={loanInputMode === 'program'}
                 placeholder={`預設 ${smartDefaults.loanInterestRate}%`}
                 min="0"
                 step="0.01"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
               />
               <p className="text-xs text-gray-500 mt-1">
                 央行基準利率參考

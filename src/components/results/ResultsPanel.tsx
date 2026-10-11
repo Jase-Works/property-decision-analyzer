@@ -126,8 +126,17 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
     );
   }
 
-  const { sellNow, holdAndRent, recommendation, breakEvenYears } = result;
+  const { sellNow, holdAndRent, recommendation, breakEvenYears, sellEndWealth, holdEndWealth } = result;
   const isSellBetter = recommendation === 'sell';
+
+  // 期末財富 headline（design §5）：值一律讀引擎 EndWealthResult（anti-drift，元件不做算術）。
+  // CAGR 以引擎 breakdown 行（sellNow.endWealthCagr / hold.endWealthCagr）純 render。
+  const sellEwCagrLine = lineOf(sellNow.breakdown, 'sellNow.endWealthCagr');
+  const holdEwCagrLine = lineOf(holdAndRent.breakdown, 'hold.endWealthCagr');
+  // 房屋類型 / 貸款方案 / 混合貸款行（engine-sourced；任一卡都附相同 meta 行，取 sellNow 卡即可）。
+  const houseTypeLine = lineOf(sellNow.breakdown, 'property.houseType');
+  const loanProgramLine = lineOf(sellNow.breakdown, 'financial.loanProgram');
+  const loanBlendLine = lineOf(sellNow.breakdown, 'financial.loanBlend');
 
   return (
     <div className="space-y-6">
@@ -155,6 +164,41 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
         </div>
       </div>
 
+      {/* 房屋類型 / 貸款方案 / 混合貸款（design §5；engine-sourced，純 render，anti-drift）。
+          僅在 App 有 thread 房屋類型/貸款方案時出現（breakdown 無該行則不 render）。 */}
+      {(houseTypeLine || loanProgramLine || loanBlendLine) && (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 space-y-2 text-sm">
+          {houseTypeLine && (
+            <div data-testid="line-houseType" className="flex items-start justify-between gap-3">
+              <span className="text-gray-600 shrink-0">{houseTypeLine.label}</span>
+              <span className="text-gray-800 text-right">{houseTypeLine.formula}</span>
+            </div>
+          )}
+          {loanProgramLine && (
+            <div data-testid="line-loanProgram" className="flex items-start justify-between gap-3">
+              <span className="text-gray-600 shrink-0">{loanProgramLine.label}</span>
+              <span className="text-gray-800 text-right">
+                {loanProgramLine.formula}
+                {loanProgramLine.note && (
+                  <span className="block text-[11px] text-amber-600 mt-0.5">※ {loanProgramLine.note}</span>
+                )}
+              </span>
+            </div>
+          )}
+          {loanBlendLine && (
+            <div data-testid="line-loanBlend" className="flex items-start justify-between gap-3">
+              <span className="text-gray-600 shrink-0">{loanBlendLine.label}</span>
+              <span className="text-gray-800 text-right">
+                {loanBlendLine.formula}
+                {loanBlendLine.note && (
+                  <span className="block text-[11px] text-gray-400 mt-0.5">※ {loanBlendLine.note}</span>
+                )}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 情境比較 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* 現在出售 */}
@@ -170,7 +214,21 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
               </span>
             )}
           </div>
-          
+
+          {/* 期末總財富 headline（design §5）：兩卡皆以「期末總財富」為主標題，CAGR 為次要行。
+              值讀引擎 result.sellEndWealth（anti-drift）；CAGR 讀引擎 breakdown 行（純 render）。 */}
+          <div className="mb-4 pb-4 border-b border-gray-200">
+            <p className="text-xs text-gray-500">期末總財富（{holdingYears} 年後）</p>
+            <p className="text-3xl font-bold text-orange-600" data-testid="sellnow-endwealth">
+              {formatMoney(sellEndWealth.endWealth)} 萬
+            </p>
+            <p className="text-xs text-gray-500 mt-1" data-testid="sellnow-endwealth-cagr">
+              年化 (CAGR)：{formatPercent(sellEndWealth.cagr)}
+              <span className="text-gray-400">（以未來 {holdingYears} 年計）</span>
+            </p>
+            {sellEwCagrLine && <LineInfo line={sellEwCagrLine} />}
+          </div>
+
           <div className="space-y-3">
             <div className="flex justify-between items-start">
               <span className="text-gray-600 flex items-center gap-1">
@@ -298,7 +356,27 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
               </span>
             )}
           </div>
-          
+
+          {/* 期末總財富 headline（HOLD；design §5）：含 V1/V2 慣例註記（讀引擎 breakdown 行 note）。 */}
+          <div className="mb-4 pb-4 border-b border-gray-200">
+            <p className="text-xs text-gray-500">期末總財富（{holdingYears} 年後）</p>
+            <p className="text-3xl font-bold text-blue-600" data-testid="hold-endwealth">
+              {formatMoney(holdEndWealth.endWealth)} 萬
+            </p>
+            <p className="text-xs text-gray-500 mt-1" data-testid="hold-endwealth-cagr">
+              年化 (CAGR)：{formatPercent(holdEndWealth.cagr)}
+              <span className="text-gray-400">（以持有 {holdingYears} 年計）</span>
+            </p>
+            {/* 慣例 V1/V2 註記：逐字 render 引擎 hold.endWealth 行 note（不在元件判斷慣例）。 */}
+            {(() => {
+              const ewNote = lineOf(holdAndRent.breakdown, 'hold.endWealth')?.note;
+              return ewNote ? (
+                <p className="text-[10px] text-gray-400 mt-1" data-testid="hold-endwealth-note">{ewNote}</p>
+              ) : null;
+            })()}
+            {holdEwCagrLine && <LineInfo line={holdEwCagrLine} />}
+          </div>
+
           <div className="space-y-3">
             <div className="flex justify-between items-start">
               <span className="text-gray-600 flex items-center gap-1">

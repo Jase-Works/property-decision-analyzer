@@ -21,9 +21,15 @@ import type {
   AnalysisResult,
   LiquiditySettings,
   LiquidityResolved,
+  HouseUseType,
+  LoanProgram,
+  LoanOverrides,
+  IdleCashConvention,
 } from './types';
 import type { MacroAssumptions } from './types/prediction';
 import { calculateAnalysis } from './utils/calculator';
+import { HOUSE_TYPE_PROFILES } from './utils/houseType';
+import { LOAN_PROGRAM_PROFILES, resolveLoan } from './utils/loanProgram';
 import { resolveGrowthRates, getScenarioAssumptions } from './utils/predictor';
 import { LIQUIDITY_DISCOUNT, resolveLiquidity, resolveExpectedSellingPrice } from './utils/liquidity';
 import marketDataCache from './data/market-data-cache.json';
@@ -83,6 +89,14 @@ function App() {
   const [growthMode, setGrowthMode] = useState<'macro' | 'manual'>('manual');
   const [liquiditySettings, setLiquiditySettings] = useState<LiquiditySettings>(defaultLiquiditySettings);
   const [userExpectedSellingPrice, setUserExpectedSellingPrice] = useState<number | undefined>(undefined);
+  // D3 房屋使用類型（預設住家用）；D2 貸款方案（預設一般貸款）+ 可編輯 LTV/利率/額度上限覆寫；
+  // D1 HOLD 閒置現金慣例（預設 V1 名目）。貸款輸入模式：'program'（方案 LTV 推 loanAmount）/
+  // 'manual'（沿用使用者在 FinancialForm 直接輸入的 loanAmount）——Q6「兩個都做成可切換」。
+  const [houseType, setHouseType] = useState<HouseUseType>('住家用');
+  const [loanProgram, setLoanProgram] = useState<LoanProgram>('一般貸款');
+  const [loanOverrides, setLoanOverrides] = useState<LoanOverrides>({});
+  const [loanInputMode, setLoanInputMode] = useState<'program' | 'manual'>('program');
+  const [idleCashConvention, setIdleCashConvention] = useState<IdleCashConvention>('nominal');
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [showMcpConfig, setShowMcpConfig] = useState(false);
   const [mcpConfigId, setMcpConfigId] = useState(() => 
@@ -189,6 +203,30 @@ function App() {
       macroAssumptions,
     );
 
+    // D2 貸款方案（design §4.6）：以 resolveLoan 從 房屋類型 + 方案 + 可編輯 LTV/利率/額度上限
+    // 推得實際 loanAmount / 加權利率，真正驅動兩路徑期末財富。適用性回退（selfUseOnly 方案 +
+    // 非自用類型）→ 回退一般貸款參數並標示。houseTypeProfile 供適用性判定與 breakdown 顯示。
+    const houseTypeProfile = HOUSE_TYPE_PROFILES[houseType];
+    const loanProfile = LOAN_PROGRAM_PROFILES[loanProgram];
+    const resolvedLoan = resolveLoan(
+      propertyData.purchasePrice,
+      loanProgram,
+      loanOverrides,
+      houseTypeProfile,
+    );
+
+    // 貸款輸入模式（Q6「兩個都做成可切換」）：
+    //   'program'：以方案推得的 loanAmount + 加權利率驅動引擎（LTV/利率/額度上限真正連動）。
+    //   'manual' ：沿用使用者在 FinancialForm 直接輸入的 loanAmount / 利率（方案行仍顯示供對照）。
+    const financialForEngine: FinancialData =
+      loanInputMode === 'program'
+        ? {
+            ...financialData,
+            loanAmount: resolvedLoan.loanAmount,
+            loanInterestRate: resolvedLoan.blendedRate,
+          }
+        : financialData;
+
     const scenarioWithParams: ScenarioData = {
       ...scenarioData,
       priceGrowthRate: growth.priceGrowthRate, // ← 卡片由解析後的成長率驅動
@@ -199,16 +237,22 @@ function App() {
       // （含 CPI/薪資/人口）。只影響說明文案，不改任何計算數值。
       growthSource: growth.source,
       macroAssumptions,
+      // D1/D2/D3：閒置現金慣例 + 房屋類型/貸款方案（供 end-wealth 與 breakdown FormulaLines）。
+      idleCashConvention,
+      houseTypeProfile,
+      loanProfile,
+      resolvedLoan,
+      loanOverrides,
     };
 
     const analysisResult = calculateAnalysis(
       propertyData,
-      financialData,
+      financialForEngine,
       scenarioWithParams,
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, liquiditySettings, userExpectedSellingPrice, growthMode, macroAssumptions]);
+  }, [propertyData, financialData, scenarioData, marketData, liquiditySettings, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, idleCashConvention]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -284,6 +328,8 @@ function App() {
             <PropertyForm
               data={propertyData}
               onChange={setPropertyData}
+              houseType={houseType}
+              onHouseTypeChange={setHouseType}
             />
 
             <FinancialForm
@@ -291,6 +337,13 @@ function App() {
               onChange={setFinancialData}
               propertyData={propertyData}
               marketData={marketData}
+              houseType={houseType}
+              loanProgram={loanProgram}
+              onLoanProgramChange={setLoanProgram}
+              loanOverrides={loanOverrides}
+              onLoanOverridesChange={setLoanOverrides}
+              loanInputMode={loanInputMode}
+              onLoanInputModeChange={setLoanInputMode}
             />
 
             <ScenarioForm
@@ -308,6 +361,8 @@ function App() {
               onGrowthModeChange={setGrowthMode}
               macroAssumptions={macroAssumptions}
               onMacroAssumptionsChange={setMacroAssumptions}
+              idleCashConvention={idleCashConvention}
+              onIdleCashConventionChange={setIdleCashConvention}
             />
 
             {/* 計算按鈕 */}

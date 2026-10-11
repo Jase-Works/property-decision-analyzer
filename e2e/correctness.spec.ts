@@ -67,7 +67,9 @@ async function fillBaseline(page: Page) {
   await setByLabel(page, '購入總價', '1000');
   await page.locator('input[type="date"]').fill(futureDateInputValue());
 
-  // 財務：貸款金額 / 利率 / 年限 / 管理費 / 月租 / 空置。
+  // 財務：先切「自訂貸款金額」模式（預設為方案模式，貸款金額/利率欄為 disabled 僅供顯示），
+  // 再填 800 / 2.1 以重現既有 DOM 一致性基準。FEAT-004 的方案連動測試會自行切回方案模式。
+  await page.getByTestId('loan-mode-manual').click();
   await setByLabel(page, '貸款金額', '800');
   await setByLabel(page, '貸款利率', '2.1');
   await setByLabel(page, '貸款年限', '30');
@@ -326,6 +328,165 @@ test.describe('Correctness E2E — DOM 一致性（design addendum §5.2 C2/C3/C
     const hold1 = money((await page.getByTestId('hold-total').textContent())!);
     expect(sell1).toBeCloseTo(sell0, 1);
     expect(hold1).toBeCloseTo(hold0, 1);
+  });
+
+  // -------------------------------------------------------------
+  // FEAT-004 — 期末總財富 headline + 房屋類型 + 貸款方案 + V1/V2（DOM 一致性）
+  // -------------------------------------------------------------
+  //
+  // 誠實分工：絕對 msg-8 oracle（SELL 503.5 / HOLD 437.7）由 jsdom 層
+  // ResultsPanel.correctness.test.tsx 以 calculateAnalysis(fixture, marketData=null) pin；
+  // 本 e2e 以「DOM 一致性 + 連通 + 誠實標籤」斷言（App 的 fallback 市場資料含 Math.random，
+  // 即使 seed 固定，流動性折價仍取自靜態快取，故 e2e 不 pin 503.5 絕對值）。
+
+  test('FEAT-004 headline：兩卡顯示「期末總財富」testid，recommendation 卡存在', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    // 期末總財富 headline（兩卡）存在且非 NaN/Infinity。
+    const sellEW = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
+    const holdEW = (await page.getByTestId('hold-endwealth').textContent()) ?? '';
+    expect(sellEW).not.toMatch(/NaN|Infinity/);
+    expect(holdEW).not.toMatch(/NaN|Infinity/);
+    expect(money(sellEW)).toBeGreaterThan(0);
+    // 期末總財富 CAGR 次要行帶明確基準。
+    expect((await page.getByTestId('sellnow-endwealth-cagr').textContent()) ?? '').toMatch(/未來\s*5\s*年/);
+    expect((await page.getByTestId('hold-endwealth-cagr').textContent()) ?? '').toMatch(/持有\s*5\s*年/);
+  });
+
+  test('FEAT-004 無不公平翻轉：房價 -2% 時 (SELL−HOLD) 明顯大於 +5% 時（期末財富對稱連動）', async ({ page }) => {
+    await fillBaseline(page);
+    await setByLabel(page, '預估目前售價', '1321'); // 固定售價基準，去除市場隨機性。
+
+    // 悲觀：-2% 房價 → HOLD 未來售價被壓低 → (SELL − HOLD) 較大。
+    await setByLabel(page, '房價年增率', '-2');
+    await calculate(page);
+    const sellPess = money((await page.getByTestId('sellnow-endwealth').textContent())!);
+    const holdPess = money((await page.getByTestId('hold-endwealth').textContent())!);
+    const gapPess = sellPess - holdPess;
+
+    // 樂觀：+5% 房價 → HOLD 未來售價上升 → (SELL − HOLD) 下降（HOLD 相對變好）。
+    await setByLabel(page, '房價年增率', '5');
+    await calculate(page);
+    const sellOpt = money((await page.getByTestId('sellnow-endwealth').textContent())!);
+    const holdOpt = money((await page.getByTestId('hold-endwealth').textContent())!);
+    const gapOpt = sellOpt - holdOpt;
+
+    // SELL 期末財富不受房價年增率影響（今日售價、不套成長）→ 兩情境相近。
+    expect(sellOpt).toBeCloseTo(sellPess, 0);
+    // 房價年增率只驅動 HOLD；悲觀 → HOLD 較低 → gap 較大（期末財富對稱連動、無不公平翻轉）。
+    expect(gapPess).toBeGreaterThan(gapOpt);
+  });
+
+  test('FEAT-004 V1/V2 切換：HOLD 期末財富移動（alt>0）', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    const holdV1 = money((await page.getByTestId('hold-endwealth').textContent())!);
+
+    await page.getByTestId('idlecash-v2').click();
+    await calculate(page);
+    const holdV2 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    // alt=5% > 0 → V2（淨租金再投資）與 V1 不同（本例淨現金流非零）。
+    expect(holdV2).not.toBeCloseTo(holdV1, 1);
+    // SELL 不受 V1/V2 影響。
+  });
+
+  test('FEAT-004 V1/V2 退化：股市報酬率=0 → V1 == V2（HOLD 期末財富相等）', async ({ page }) => {
+    await fillBaseline(page);
+    await setByLabel(page, '股市報酬率', '0');
+    await calculate(page);
+    const holdV1 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    await page.getByTestId('idlecash-v2').click();
+    await calculate(page);
+    const holdV2 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    expect(holdV2).toBeCloseTo(holdV1, 1);
+  });
+
+  test('FEAT-004 房屋類型 beta：切到「停車空間」→ beta 標籤顯示；房屋類型行 render', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+    // 房屋類型行 render（引擎 breakdown）。
+    await expect(page.getByTestId('line-houseType')).toBeVisible();
+
+    await page.getByTestId('house-type-select').selectOption('停車空間');
+    await expect(page.getByTestId('house-type-beta')).toBeVisible();
+    await page.getByTestId('house-type-select').selectOption('工業用');
+    await expect(page.getByTestId('house-type-beta')).toBeVisible();
+    // 住家用（非 beta）→ 無 beta 標籤。
+    await page.getByTestId('house-type-select').selectOption('住家用');
+    await expect(page.getByTestId('house-type-beta')).toHaveCount(0);
+  });
+
+  test('FEAT-004 貸款方案 LTV 連動：LTV 70→85 → initialInvestment 降、兩卡期末財富移動', async ({ page }) => {
+    await fillBaseline(page);
+    // 切回方案模式（LTV/利率/額度上限才會驅動 loanAmount）。
+    await page.getByTestId('loan-mode-program').click();
+    await page.getByTestId('loan-ltv-input').fill('70');
+    await calculate(page);
+    const sell0 = money((await page.getByTestId('sellnow-endwealth').textContent())!);
+    const hold0 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    const init0 = money((await page.getByTestId('sellnow-line-initialInvestment').textContent())!);
+
+    await page.getByTestId('loan-ltv-input').fill('85');
+    await calculate(page);
+    const sell1 = money((await page.getByTestId('sellnow-endwealth').textContent())!);
+    const hold1 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    const init1 = money((await page.getByTestId('sellnow-line-initialInvestment').textContent())!);
+
+    // LTV 升 → loanAmount 升 → initialInvestment（頭期款）降（顯示為負，故絕對值變小 → 數值變大/接近 0）。
+    expect(Math.abs(init1)).toBeLessThan(Math.abs(init0));
+    // 兩卡期末財富移動（LTV 真正驅動模型）。
+    expect(sell1).not.toBeCloseTo(sell0, 1);
+    expect(hold1).not.toBeCloseTo(hold0, 1);
+  });
+
+  test('FEAT-004 貸款利率連動：利率 2.2→4.0 → HOLD 期末財富移動', async ({ page }) => {
+    await fillBaseline(page);
+    await page.getByTestId('loan-mode-program').click();
+    await page.getByTestId('loan-rate-input').fill('2.2');
+    await calculate(page);
+    const hold0 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    await page.getByTestId('loan-rate-input').fill('4.0');
+    await calculate(page);
+    const hold1 = money((await page.getByTestId('hold-endwealth').textContent())!);
+    expect(hold1).not.toBeCloseTo(hold0, 1);
+  });
+
+  test('FEAT-004 額度上限連動：新青安大額購入 → 混合貸款行出現，cap 1000→200 改變加權利率', async ({ page }) => {
+    await fillBaseline(page);
+    await page.getByTestId('loan-mode-program').click();
+    // 大額購入觸發 cap/混合：購入總價 3000（baseLoanable 3000×80%=2400 > cap 1000）。
+    await setByLabel(page, '購入總價', '3000');
+    await page.getByTestId('loan-program-select').selectOption('新青安');
+    await calculate(page);
+    // 混合貸款行出現（方案額度 1000 萬@1.775% + 一般補足）。
+    await expect(page.getByTestId('line-loanBlend')).toBeVisible();
+    const blend0 = (await page.getByTestId('line-loanBlend').textContent()) ?? '';
+
+    // cap 1000→200：方案額度部分（低利）變小、一般補足（高利）變大 → 加權利率上升、混合行文案改變。
+    await page.getByTestId('loan-cap-input').fill('200');
+    await calculate(page);
+    const blend1 = (await page.getByTestId('line-loanBlend').textContent()) ?? '';
+    expect(blend1).not.toBe(blend0);
+    // 方案額度文案由「1,000」變為「200」。
+    expect(blend1).toContain('200');
+  });
+
+  test('FEAT-004 適用性回退：新青安 + 商業用 → 回退提示 + 貸款方案行顯示一般貸款', async ({ page }) => {
+    await fillBaseline(page);
+    await page.getByTestId('house-type-select').selectOption('商業用');
+    await page.getByTestId('loan-program-select').selectOption('新青安');
+    // 回退提示（表單層）。
+    await expect(page.getByTestId('loan-applicability-notice')).toBeVisible();
+    await calculate(page);
+    // 貸款方案行（結果層）顯示實際採用「一般貸款」。
+    await expect(page.getByTestId('line-loanProgram')).toContainText('一般貸款');
+  });
+
+  test('FEAT-004 貸款金額欄在方案模式標示「僅供顯示」（AC-009.1）', async ({ page }) => {
+    await fillBaseline(page);
+    // 切回方案模式 → 貸款金額/利率欄 disabled 並標示僅供顯示、不影響計算。
+    await page.getByTestId('loan-mode-program').click();
+    await expect(page.getByText('僅供顯示，不影響計算').first()).toBeVisible();
   });
 
   test('C3 macro CPI slider（B4）：macro 模式升 CPI + 開始分析 → hold-total 移動', async ({ page }) => {

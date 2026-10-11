@@ -22,7 +22,9 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 import { ResultsPanel } from './ResultsPanel'
 import { calculateAnalysis } from '../../utils/calculator'
-import type { PropertyData, FinancialData, ScenarioData } from '../../types'
+import { HOUSE_TYPE_PROFILES } from '../../utils/houseType'
+import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram'
+import type { PropertyData, FinancialData, ScenarioData, LiquidityResolved } from '../../types'
 
 afterEach(() => cleanup())
 
@@ -381,5 +383,152 @@ describe('股市報酬率：變現投入股市 line + 左卡對帳 + 連通 + �
     render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={30} />)
     expect(screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!).not.toMatch(/NaN|Infinity/)
     expect(screen.getByTestId('sellnow-total').textContent!).not.toMatch(/NaN|Infinity/)
+  })
+})
+
+// =================================================================
+// FEAT-004 — 期末總財富 headline + 次要 CAGR + 房屋類型 / 貸款方案行（design §5）
+// =================================================================
+//
+// headline 升級為「期末總財富」（兩卡皆是）；CAGR 降為次要行、標示明確基準
+// （SELL「以未來 N 年計」/ HOLD「以持有 N 年計」）。房屋類型 / 貸款方案 / 混合貸款
+// 行由引擎 breakdown render（元件不做算術，anti-drift）。以 design §2 msg-8 fixture
+// 鎖定 headline 503.5 / 437.7（±1.5 萬 display-rounding 容差，見 calculator.test.ts §2）。
+
+// design §2 msg-8 fixture（購入 1321 / 貸款 1000 → 頭期款 321；N=5；alt 5%；
+// 房價 −2%；租金 0%；流動性折價 0.5882%）。purchaseDate 3.6 年前。
+const MSG8_PURCHASE = new Date(Date.now() - 3.6 * 365 * 24 * 60 * 60 * 1000)
+  .toISOString()
+  .slice(0, 10)
+const msg8Property: PropertyData = {
+  propertyType: 'existing',
+  city: '台北市',
+  district: '大安區',
+  area: 30,
+  purchasePrice: 1321,
+  purchaseDate: MSG8_PURCHASE,
+}
+const msg8Financial: FinancialData = {
+  loanAmount: 1000,
+  loanInterestRate: 3.0,
+  loanTerm: 20,
+  monthlyManagementFee: 2250,
+  annualPropertyTax: 0,
+  annualLandTax: 0,
+  annualInsurance: 0,
+  expectedMonthlyRent: 15000,
+  vacancyRate: 20,
+}
+const MSG8_DISCOUNT_PCT = 0.5882352941176472
+const msg8Liquidity: LiquidityResolved = {
+  score: 0,
+  discountPct: MSG8_DISCOUNT_PCT,
+  discountFactor: 1 - MSG8_DISCOUNT_PCT / 100,
+  transactionCount: 100,
+  cityDistrictN: 12,
+  transactionYear: 114,
+  applied: true,
+}
+const msg8HouseType = HOUSE_TYPE_PROFILES['住家用']
+const msg8ResolvedLoan = resolveLoan(msg8Property.purchasePrice, '新青安', undefined, msg8HouseType)
+const msg8Scenario: ScenarioData = {
+  holdingPeriodYears: 5,
+  priceGrowthRate: -2,
+  rentGrowthRate: 0,
+  inflationRate: 2,
+  alternativeInvestmentReturn: 5,
+  liquidity: msg8Liquidity,
+  idleCashConvention: 'nominal',
+  houseTypeProfile: msg8HouseType,
+  loanProfile: LOAN_PROGRAM_PROFILES['新青安'],
+  resolvedLoan: msg8ResolvedLoan,
+}
+
+/** 解析帶千分位的金額字串 → number（本區域本地副本）。 */
+function moneyF004(text: string): number {
+  const m = text.replace(/,/g, '').match(/-?\d+(\.\d+)?/)
+  if (!m) throw new Error(`無法解析金額字串：${text}`)
+  return parseFloat(m[0])
+}
+
+describe('FEAT-004 — 期末總財富 headline + 次要 CAGR + 房屋類型/貸款方案行', () => {
+  it('headline：兩卡皆顯示「期末總財富」且 ≈ 503.5 / 437.7（msg-8 fixture，±1.5 萬容差）', () => {
+    const result = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+
+    const sellEW = moneyF004(screen.getByTestId('sellnow-endwealth').textContent!)
+    const holdEW = moneyF004(screen.getByTestId('hold-endwealth').textContent!)
+    expect(sellEW).toBeGreaterThan(503.5 - 1.5)
+    expect(sellEW).toBeLessThan(503.5 + 1.5)
+    expect(holdEW).toBeGreaterThan(437.7 - 1.5)
+    expect(holdEW).toBeLessThan(437.7 + 1.5)
+    // 期末總財富是 headline 文案（兩卡皆可見）。
+    expect(screen.getAllByText(/期末總財富/).length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('headline 與引擎 end-wealth 逐字一致（anti-drift；元件不做算術）', () => {
+    const result = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    expect(moneyF004(screen.getByTestId('sellnow-endwealth').textContent!)).toBeCloseTo(
+      parseFloat(result.sellEndWealth!.endWealth.toFixed(1)),
+      1,
+    )
+    expect(moneyF004(screen.getByTestId('hold-endwealth').textContent!)).toBeCloseTo(
+      parseFloat(result.holdEndWealth!.endWealth.toFixed(1)),
+      1,
+    )
+  })
+
+  it('CAGR 為次要行、兩卡皆標示明確基準（SELL「未來 N 年」/ HOLD「持有 N 年」）', () => {
+    const result = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+
+    const sellCagr = screen.getByTestId('sellnow-endwealth-cagr')
+    const holdCagr = screen.getByTestId('hold-endwealth-cagr')
+    expect(sellCagr).toBeTruthy()
+    expect(holdCagr).toBeTruthy()
+    // 明確基準標示。
+    expect(sellCagr.textContent ?? '').toMatch(/未來\s*5\s*年/)
+    expect(holdCagr.textContent ?? '').toMatch(/持有\s*5\s*年/)
+    // CAGR 值 == 引擎（不外洩 NaN）。
+    expect(sellCagr.textContent ?? '').not.toMatch(/NaN|Infinity/)
+  })
+
+  it('房屋類型行 render（type + definition），且來自引擎 breakdown', () => {
+    const result = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    const el = screen.getByTestId('line-houseType')
+    expect(el).toBeTruthy()
+    expect(el.textContent ?? '').toContain('住家用')
+  })
+
+  it('貸款方案行 render（program + source），且來自引擎 breakdown', () => {
+    const result = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    const el = screen.getByTestId('line-loanProgram')
+    expect(el).toBeTruthy()
+    expect(el.textContent ?? '').toContain('新青安')
+  })
+
+  it('混合貸款行：當 loanBlend 存在時 render（商業用回退一般貸款示例不混合，故此處用超額度觸發）', () => {
+    // 購入 3000 萬、新青安（cap 1000）→ baseLoanable 2400 > 1000 → 混合貸款 → loanBlend 行。
+    const bigProperty: PropertyData = { ...msg8Property, purchasePrice: 3000 }
+    const bigLoan = resolveLoan(3000, '新青安', undefined, msg8HouseType)
+    const bigFin: FinancialData = {
+      ...msg8Financial,
+      loanAmount: bigLoan.loanAmount,
+      loanInterestRate: bigLoan.blendedRate,
+    }
+    const bigScen: ScenarioData = {
+      ...msg8Scenario,
+      houseTypeProfile: msg8HouseType,
+      loanProfile: LOAN_PROGRAM_PROFILES['新青安'],
+      resolvedLoan: bigLoan,
+    }
+    const result = calculateAnalysis(bigProperty, bigFin, bigScen, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    const el = screen.getByTestId('line-loanBlend')
+    expect(el).toBeTruthy()
+    expect(el.textContent ?? '').toMatch(/加權|混合|補足/)
   })
 })

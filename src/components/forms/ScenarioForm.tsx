@@ -9,6 +9,7 @@ import type {
   LiquiditySettings,
   LiquidityResolved,
   ExpectedPriceSource,
+  IdleCashConvention,
 } from '../../types';
 import type { MacroAssumptions } from '../../types/prediction';
 import { LIQUIDITY_DISCOUNT } from '../../utils/liquidity';
@@ -40,6 +41,9 @@ interface ScenarioFormProps {
   onGrowthModeChange?: (mode: 'macro' | 'manual') => void;
   macroAssumptions?: MacroAssumptions;
   onMacroAssumptionsChange?: (macro: MacroAssumptions) => void;
+  // D1 HOLD 閒置現金慣例（V1 名目 / V2 再投資）；live-update HOLD 期末財富。
+  idleCashConvention?: IdleCashConvention;
+  onIdleCashConventionChange?: (c: IdleCashConvention) => void;
 }
 
 /** 預估售價來源 → 中文 caption。 */
@@ -68,6 +72,8 @@ export function ScenarioForm({
   growthMode = 'manual',
   onGrowthModeChange,
   macroAssumptions,
+  idleCashConvention = 'nominal',
+  onIdleCashConventionChange,
 }: ScenarioFormProps) {
   const handleChange = (field: keyof ScenarioData, value: number) => {
     onChange({ ...data, [field]: value });
@@ -120,6 +126,48 @@ export function ScenarioForm({
               系統將計算持有至第 N 年後出售的投資報酬
             </p>
           </div>
+
+          {/* D1 HOLD 閒置現金慣例（design §1.6）：V1 名目（預設）/ V2 淨租金再投資。
+              切換即改變右卡「期末總財富」（alt=0 時兩者相等）。 */}
+          {onIdleCashConventionChange && (
+            <div className="mt-4 p-3 bg-sky-50 border border-sky-200 rounded-lg">
+              <label className="block text-sm font-medium text-gray-800 mb-2">
+                持有期間淨租金處理（影響「持有」期末財富）
+              </label>
+              <div className="inline-flex rounded-lg border border-sky-300 overflow-hidden" role="group" aria-label="淨租金慣例">
+                <button
+                  type="button"
+                  data-testid="idlecash-v1"
+                  aria-pressed={idleCashConvention === 'nominal'}
+                  onClick={() => onIdleCashConventionChange('nominal')}
+                  className={`px-3 py-1.5 text-sm transition-colors ${
+                    idleCashConvention === 'nominal' ? 'bg-sky-600 text-white' : 'bg-white text-sky-700 hover:bg-sky-100'
+                  }`}
+                >
+                  名目加總 (V1，預設)
+                </button>
+                <button
+                  type="button"
+                  data-testid="idlecash-v2"
+                  aria-pressed={idleCashConvention === 'reinvest'}
+                  onClick={() => onIdleCashConventionChange('reinvest')}
+                  className={`px-3 py-1.5 text-sm transition-colors border-l border-sky-300 ${
+                    idleCashConvention === 'reinvest' ? 'bg-sky-600 text-white' : 'bg-white text-sky-700 hover:bg-sky-100'
+                  }`}
+                >
+                  淨租金再投資 (V2)
+                </button>
+              </div>
+              <p className="text-xs text-gray-500 mt-2">
+                {idleCashConvention === 'nominal'
+                  ? 'V1：持有期間淨租金以名目加總、未假設再投資；最可手算、假設最少（預設）。SELL 全額變現投股市、HOLD 淨租金不投，兩邊房產本體仍對稱。'
+                  : 'V2：持有期間每年淨租金各自以股市報酬率複利 → 與 SELL 閒置現金嚴格對稱；代價是多一層假設、較難逐步手算。'}
+              </p>
+              <p className="text-[11px] text-gray-400 mt-1">
+                無論 V1/V2，比較基準都是「同一筆頭期款走這條路、{data.holdingPeriodYears || 'N'} 年後有多少錢」。股市報酬率 = 0 時 V1 與 V2 相等。
+              </p>
+            </div>
+          )}
         </div>
 
         {/* 市場預測 */}
