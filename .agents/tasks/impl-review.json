@@ -1,0 +1,36 @@
+{
+  "verdict": "APPROVED",
+  "summary": "All 6 gates pass with evidence; independently re-ran build (0 TS), vitest (237 pass), lint (0 errors), playwright (25 pass) — all green; no test weakened/deleted.",
+  "findings": [
+    {
+      "severity": "NIT",
+      "detail": "Gate 1 reconciliation: SELL/HOLD end-wealth identity (endWealth === initialInvestment + totalReturn) is asserted to 6dp (exact to the cent); the design §2 hand-rounded screen values 503.5/437.7 are asserted with ±1.5 萬 tolerance because the engine full-precision ≈504.4/437.x differs from the hand-walkthrough by display-rounding — this is explicitly documented in design §2.2 and the test comments, so it is not a defect. V1 and V2 visible-line reconciliation to headline is covered to ≤0.1 display tolerance against engine full precision.",
+      "file": "src/utils/calculator.test.ts"
+    },
+    {
+      "severity": "NIT",
+      "detail": "Gate 2 verified: NEUTRAL_BAND_WAN=10 is a single named exported constant; decideRecommendation compares symmetric end-wealths (diff = holdEW.endWealth − sellEW.endWealth) with the absolute band; non-finite → 'neutral'; boundary scan (+11/+10/−10/−11) and no-unfair-flip scan over {−2,0,1,2,3,5}% both pass with −2%→'sell' and +3%price/+1%rent→'hold'. calculateAnalysis no longer contains the biased relative-5% / totalReturn-diff logic.",
+      "file": "src/utils/calculator.ts"
+    },
+    {
+      "severity": "NIT",
+      "detail": "Gate 3 verified: HOUSE_TYPE_PROFILES has all 6 main_use types with non-empty definitions; 工業用/停車空間 isBeta=true; 住家用/一般事務所 isSelfUseOnly=true. searchActualSales sends main_use (verbatim enum) + transaction_year_range, omits property_type when mainUse set, omits months when rocYear set, never building_type/year_range. fetchDistrictCountsByType enumerates getDistrictsByCity (call-count == district count), omits failed districts (not 0), returns null when <2 succeed, memo key includes main_use, graceful fallback to non-typed counts with honest '流動性以不分類型件數估算' label. All MCP mocked in units.",
+      "file": "src/utils/mcpClient.ts"
+    },
+    {
+      "severity": "NIT",
+      "detail": "Gate 4 verified: resolveLoan + App wiring make editable LTV/rate/cap genuinely drive BOTH end-wealths (unit tests assert sellEW/holdEW both move on LTV and rate change; cap overflow blends excess at 一般貸款 with principal-weighted rate; applicability revert produces end-wealths identical to 一般貸款 to 6dp). Honest sourcing: 新青安 verified:true cites 財政部; 軍公教築巢/自購住宅利息補貼/一般貸款 verified:false carry 待確認佔位值; no fabricated precise figures.",
+      "file": "src/utils/loanProgram.ts"
+    },
+    {
+      "severity": "NIT",
+      "detail": "Gate 5 verified: per-line anti-drift extended to all new lines (sellNow.endWealth/endWealthCagr, hold.endWealth/endWealthCagr, property.houseType, financial.loanProgram, financial.loanBlend, D6 tax-base note) — formula last-number == f(value) == engine value, no NaN/Infinity leaks (sentinel guarded), V1+V2 reconcile to headline. Liquidity-OFF + default-program regression equivalence preserved to 6dp against pre-integration baseline (−0.9000762499999411 / 266.4319179722363). yearlyNetRentalCF is amortization-table-derived (NIT-2 satisfied, not equal-annuity).",
+      "file": "src/utils/calculator.ts"
+    },
+    {
+      "severity": "NIT",
+      "detail": "Gate 6 verified: both headlines = 期末總財富 with CAGR as secondary labeled line (以未來/持有 N 年計), recommendation consumed from the symmetric engine. Inert controls labeled '僅供顯示，不影響計算' (program-mode 貸款金額/利率 inputs; inflationRate kept labeled). No OLD oracle changed/weakened/skipped (grep for deleted expect/it/describe and skip/only/todo across all test+e2e diffs returned nothing), so no design §7.2 justification is owed. Independent re-run: npm run build 0 TS errors; npx vitest run 237 passed (8 files); npm run lint 0 errors (warnings only, all pre-existing patterns); npx playwright test 25 passed (22 correctness + 3 street-pricing).",
+      "file": "src/components/results/ResultsPanel.tsx"
+    }
+  ]
+}

@@ -1,63 +1,115 @@
-# Design Review — Correctness-Hardening Addendum (Iteration 2)
+# Design Review — Property Decision Analyzer Redesign (Spec v3, end-wealth-redesign)
 
-**Target:** `.agents/tasks/design-addendum.md`
-**Reviewer stance:** fresh eyes, no prior-authoring context; every oracle re-derived this run (pure `node` + a throwaway vitest probe against the real engine, deleted after use).
-**Verdict:** **APPROVED** (0 HIGH, 0 MEDIUM; NITs below are non-blocking).
+**Reviewer**: Independent design-review subagent (fresh context, no prior-session memory)
+**Date**: 2026-10-05
+**Scope reviewed**:
+- `.kiro/specs/property-decision-analyzer/requirements.md` (v3, D1–D6 LOCKED)
+- `.kiro/specs/property-decision-analyzer/design.md` (v3)
+- `.agents/tasks/spec-update-changelog.md`
+- Source verification against the actual `end-wealth-redesign` worktree code
 
-The addendum is iteration 2, resolving the 5 findings in the prior `design-review.json` (2 HIGH, 1 MEDIUM, 2 NIT). I verified each resolution against the actual source and against independently recomputed numbers. I also re-ran the full BLOCK checklist from the task brief.
-
----
-
-## Verified Assumptions
-
-Each item was checked against source / recomputed, not taken on the addendum's word.
-
-1. **A1 bug + line anchors.** `calculator.ts` `calculateSellNow`: `holdingYears = calculateHoldingYears(...)` at **L309**; `totalReturn = sellNowTrajectory(..., scenario.holdingPeriodYears, ...)` at **L340**; `annualizedReturnOrSentinel(initialInvestment, totalReturn, holdingYears)` at **L350**; `const annualizationYears = holdingYears` at **L357**; the two rationalizing notes at **L422** and **L434**; the annualized formula string at **L431**. All match the addendum's §1.2/§2.2 edit table exactly. The bug is real: a forward‑N compound (`totalReturn`) is annualized over backward `holdingYears`.
-2. **Headline hand-verification.** `((321.0+182.6)/321.0) = 1.568847`; `^(1/5)−1 = 9.4249%`; `^(1/3.6)−1 = 13.3256%`. The addendum's "9.42% / 13.33%" are the correct 2‑dp roundings; the §5.1 unit test `toBeCloseTo(0.094249, 5)` passes. **Finding 2 of the prior review is resolved.**
-3. **T1/T7 canonical oracle = −1.9932% (real engine).** A throwaway probe (`calculateSellNow(canonicalProperty, canonicalFinancial, canonicalScenario, null)`) returned `totalReturn = −19.15324440919999`, `initialInvestment = 200`. Then `((200−19.153244)/200)^(1/5)−1 = −1.9932%`. The addendum's T1/T7 oracle is correct, and the −0.09% is correctly re‑attributed to the `oracleFinancial`/`oracleScenario` fixture. **Finding 1 resolved** — and the addendum went further, enumerating six flipping assertions (T1,T3,T4,T5,T6,T7) with per‑fixture oracles.
-4. **E2E oracles against the real engine.** Probe returned: oracle sell‑now `totalReturn = −0.9000762`, hold `= 266.4319`, and (user price 2300) sell‑now `= 843.6154`, hold `= 1410.2876`. Recomputed annualized over N=5: sell −0.09%, hold 18.45% (fixture #1); sell 39.16%, hold 51.77% (fixture #2). All match §5.1 exactly. **Finding 3 resolved** (39.16% / 51.77%, not the prior 39.17/51.75).
-5. **Fixtures.** `canonicalProperty.purchasePrice=1000`, `canonicalFinancial.loanAmount=800` → init 200 ✓. `canonicalFinancial.monthlyManagementFee=3500`, `canonicalScenario.alternativeInvestmentReturn=3`, `holdingPeriodYears=5`, future `purchaseDate` → holdingYears=0 ✓. `oracleFinancial` mgmt 1750, `oracleScenario` alt 5% ✓. `propertyC` ≈3.6y ago, `scenarioC` N=1 ✓.
-6. **Test anchors T1–T7.** FEAT‑003 #6 `holdingYears=0` test at **L493** asserts `Number.isNaN(r.annualizedReturn)` (OLD) ✓; `initialInvestment<=0` at **L520** (T2, stays NaN) ✓; growth‑connectivity `sell.annualizationYears).toBeGreaterThan(6)` at **L858** with `hold...toBeCloseTo(5,10)` at L857 (T3) ✓; `左卡 annualizationYears ≈ 3.6` `toBeCloseTo(3.6,1)` at **L1051** (T4) ✓; `兩卡年化基準不同 ... not.toBeCloseTo` at **L1059** (T5) ✓; `copyBlob.toContain('兩者時間基準不同，故指數不同')` at **L1072** (T6) ✓; sentinel path at **L1253–1261** with comment "annualizationYears=0 → sentinel" (T7) ✓. Every OLD assertion the addendum names exists verbatim at the stated line.
-7. **B4 dead-control bug (root cause).** `PredictionPanel.tsx` L373–377 renders `<MacroAssumptionsEditor onAssumptionChange={updateAssumptions}>`, where `updateAssumptions` is destructured from `usePrediction` (L74). `usePrediction` owns hook‑local `assumptions` state (L89) that only feeds the chart. App's own `macroAssumptions` (App **L80**, threaded into `calculateAnalysis` at App L189/L201, deps L211) is never updated by those sliders → in macro mode the sliders do not move the card headline. Confirmed exactly as the addendum describes.
-8. **B4 wiring anchors (Finding 4/5).** App→ScenarioForm macro props at App **L309–310**; App→PredictionPanel at **L357** (receives only `growthContext` today); `growthContext.macro` at App **L371**. ScenarioForm already declares optional `macroAssumptions`/`onMacroAssumptionsChange` props (L34–35/L63). PredictionPanel's props interface today carries only `growthContext?` (L14/L25) → the two macro props are genuinely NEW on PredictionPanel, as the addendum states.
-9. **Inert control honesty.** `ScenarioForm.tsx` inflationRate input at L224–225; honest label "此欄目前僅供參考，未直接進入試算" at **L236** (comment L233). The one inert control is explicitly labeled — satisfies "no unexplained inert control."
-10. **Caption anchors.** ResultsPanel LEFT basis `（以購入至今 {sellNow.annualizationYears.toFixed(1)} 年計）` **L223**; short‑leverage `annualizationYears < 2` **L226**; rules string **L248**; RIGHT basis `（以持有 … 年計）` **L362** / short‑leverage **L365**; mortgage memo grey label **L308**; 報酬差額 **L403**; 年化報酬率差 **L412**. The `.toFixed(1)` at L223 is the exact reason §1.4 must switch to integer interpolation — the addendum catches this.
-11. **Anti-drift (B3).** Per‑line `formula` strings are engine‑interpolated from the same locals as `value`; ResultsPanel renders verbatim. The existing P4 probe `lastNumberInFormula` (**L1094**) asserts (formatted at 1‑dp, `toBeCloseTo(...,6)`) that the last number token == `f(line.value)`. A1 does not change line `value`s, so this stays green — correct.
-12. **E2E baseline + environment.** `e2e/street-pricing.spec.ts` exists; `@playwright/test ^1.63.0` present with no `playwright` npm script (→ `npx playwright test`); `@testing-library/react` is **absent** from `package.json` (so §5.3's conditional dep‑add flag is accurate); **0** `data-testid` in `src` today (so the testid additions in §5 are all new). `setup-baseline.md` records build PASS, vitest 141/141, oxlint 0 err/15 warn, 3 e2e PASS, chromium runs.
-13. **Unity preservation.** A1 touches only `annualizedReturn` + `annualizationYears`; `sellNowTrajectory`, `pureProfit`, `netProceeds`, `totalReturn` are untouched → FEAT‑002 three‑way equality / move‑together / break‑even tests structurally stay green. Verified by reading the engine data path.
-14. **Phase‑2 out of scope.** §7 confirms predictor coefficient refitting stays backlog; B4 only *wires* existing output. No coefficient is changed.
+**Verdict**: **APPROVED** (0 HIGH, 0 MEDIUM findings; NITs only — see below)
 
 ---
 
-## Unverified / Wrong Assumptions
+## 1. Method
 
-- **Playwright e2e pass count ("3 pass") not re-run this review.** I confirmed the spec file exists and that `setup-baseline.md` records 3 passing; I did not re‑execute `npx playwright test` (read‑only review, and the baseline already pinned it). Non‑blocking: the addendum's E2E design does not depend on the current count, and the implementer's gate (§6) re‑runs it.
-- **No wrong assumption found.** Every numeric oracle in the addendum reproduced to the stated precision against the real engine or pure math; every cited line anchor matched source. The addendum's own "source‑of‑truth note" correctly discloses that the brief's named docs (`sellnow-reinvest-timebasis-investigation-2026-10-05.md`, `design.md`) do **not** exist in this worktree and that it re‑anchored to source — I independently confirmed those two files are absent, so the re‑anchoring is the right call, not a gap.
-
----
-
-## Findings
-
-1. **NIT — Anti-drift probe line reference is approximate.** §3.6 cites the P4 anchor as "`calculator.test.ts` L1076+"; the `lastNumberInFormula` helper is at L1094 and its assertions at L1155/L1180/L1187. The "+" makes it a range, so it is not wrong, but the exact helper line (L1094) would be cleaner. *Fix:* cite `lastNumberInFormula` at L1094. (Non-blocking; does not affect any edit.)
-
-2. **NIT — "3 Playwright e2e pass" is a baseline citation, not re-verified in the addendum.** The addendum states the baseline is green including "3 Playwright e2e pass". That is a quote from `setup-baseline.md`, not an independent assertion this iteration. *Fix (optional):* label it "(per setup-baseline.md)" to avoid implying a fresh run. (Non-blocking.)
-
-3. **NIT — mortgage-memo grey label cited as range L305–311; the rendered value is L308.** §3.2 / Finding‑5 resolution says "ResultsPanel L305–311". The `totalMortgagePayments` grey memo value is at L308 (the surrounding block spans ~L305–311). *Fix (optional):* pin L308 for the value cell. (Non-blocking; the C2 reconciliation explicitly *excludes* this line, so an off-by-a-few-lines range changes nothing.)
+I reviewed the spec as if it were the only thing handed to an implementer. Every structural claim the design makes about existing code (function names, signatures, line numbers, the identity it relies on, the macro/annualization state it says is "already fixed") was checked against the real source, not taken on faith. The worked numbers were recomputed independently.
 
 ---
 
-## BLOCK-checklist result (task brief)
+## 2. Gate criteria assessment
 
-| BLOCK condition | Status |
-|---|---|
-| A1/A2 specified to variable/line/caption level; 9.43% hand-verifiable from stated horizon | **PASS** — §1.2/§2.2/§1.4 exact edits; 9.4249% re-derived (and re-attributed to the investigation fixture; engine fixtures separately pinned) |
-| Part B correctness matrix complete (every result line: formula/inputs/horizon/reconc/test) | **PASS** — §3.1 (10 LEFT lines) + §3.2 (12 RIGHT lines) each fully populated |
-| Any annualized/horizon inconsistent between LEFT and RIGHT | **PASS (no inconsistency)** — both over forward N after A1; C5 asserts equality |
-| Any card does not reconcile to the cent | **PASS** — §3.5 engine identity + C2 DOM reconciliation (principal & mortgage memo excluded) |
-| Connectivity matrix has an unexplained inert control | **PASS (none)** — inflationRate honestly labeled (L236, verified); macro sliders fixed (§4) |
-| Transparency formula strings could drift from engine intermediates | **PASS** — engine-sourced; §3.6 + C4 DOM re-compute; existing L1094 probe stays green |
-| E2E plan asserts numeric correctness + DOM reconciliation + live connectivity (concrete oracles/fixtures/selectors) + real fallback | **PASS** — §5.1 engine-pinned oracles (verified), testid table, C1–C5, jsdom fallback with conditional dep flagged |
-| Honesty / false-precision issues remain | **PASS (none)** — §3.9; integer basis year; 成交件數≠移轉棟數; what-if≠預測; CGT overstatement noted |
-| Phase-2 refitting not confirmed out of scope | **PASS** — §7 confirms out of scope |
+### Criterion 1 — Symmetric SELL vs HOLD end-wealth (V1 and V2), reconcile to the cent
 
-Zero blocking conditions triggered → **APPROVED**.
+**PASS.**
+
+- Identity `期末財富 = 頭期款(initialInvestment) + totalReturn` is stated as the invariant (design §1.1) and is **verified against the engine**: `calculateSellNow` / `calculateHoldAndRent` already produce `totalReturn`, and `annualizationYears = scenario.holdingPeriodYears` (`calculator.ts` line 357) confirms the forward-N basis the design relies on is already present (not aspirational).
+- Worked numbers recompute exactly:
+  - SELL: `394.5 × 1.05^5 = 503.5` = `321.0 + 182.5` ✓
+  - HOLD V1: `321.0 + 116.7 = 437.7`; `netRentalCF = 72.0 − 13.5 − 113.5 = −55.0`; `propertyNetAtN = 1187.1 − 51.7 − 0 − 642.6 = 492.8` ✓
+  - SELL CAGR 9.4%, HOLD CAGR 6.4% ✓
+- The 0.1 display gap (`492.8 − 55.0 = 437.8` vs headline `437.7`) is **not** an unreconciled error: design §2.2 explicitly explains the headline is the engine full-precision value, the table rows are 1-dp display values, and the test oracle is engine full precision with ≤0.1 display tolerance (§1.6 #1). This is the correct way to handle it and defuses the user's original "加不起來" complaint honestly.
+- V2 is a genuine formula (`Σ netRentalCF_y × (1+r)^(N−y)`, design §1.5), not a hand-wave: it specifies amortization-table-derived yearly interest, negative-cashflow symmetry, and a degenerate guard test (`r=0 → V2==V1`, §1.6 #2 / §8.1). The §2.2b annuity approximation is clearly fenced as手算示意-only and explicitly forbidden as shipped state (NIT-2 cross-ref in §1.5).
+
+### Criterion 2 — Corrected recommendation, absolute named threshold, two worked scenarios
+
+**PASS.**
+
+- The old bug is real and I confirmed it in code: `calculateAnalysis` line 817 `difference = holdAndRent.totalReturn - sellNow.totalReturn`, line 818 `threshold = Math.abs(sellNow.totalReturn) * 0.05`. This is exactly the asymmetric (房子+股票 vs 只有房子) comparison + relative 5% threshold that D4 replaces.
+- Replacement is symmetric end-wealth vs end-wealth with `NEUTRAL_BAND_WAN = 10` as a single named constant (design §1.7 / §4.4; AC-003.1, AC-003.5). No unfair flip: §2.4 shows all three framings and names *why* the old one is a bug (basis asymmetry), not merely that the answer differs.
+- Both worked scenarios are present and internally consistent:
+  - −2% price → `diff = 437.7 − 503.5 = −65.8 < −10` → **SELL** (fully reconciled to the cent) ✓
+  - +3% price / +1% rent → `futureSellingPrice = 1321.0 × 1.03^5 × (1−0.5882%) = 1522.4` (recomputed, matches §2.4) → directionally **HOLD** (engine-oracle for exact value, with an honest refusal to pin false precision) ✓
+- A scan test over {−2,0,1,2,3,5}% price growth is specified to prove no unfair flip (§8.1).
+
+### Criterion 3 — House-type MCP connectivity (6 types, definitions, beta, fallback)
+
+**PASS.**
+
+- 6 `main_use` types with UI definitions and beta labels on 停車空間/工業用 (AC-004.1, AC-004.6; design §4.1 `HouseTypeProfile`).
+- Type-specific counts & prices via `searchActualSales({ mainUse })` and type-specific price basis (§4.2.1–§4.2.2). The HouseUseType→`main_use` string map is verbatim (6 rows).
+- **Honest about parameter-name uncertainty**: design §4.2.1 mandates `tools/list` schema probing as the implementation's first step and forbids hard-coding an unprobed name — with a mock-asserted gate (§8.2). This is the right posture given the real `building_type`→0-rows trap.
+- Graceful fallback at every layer (AC-004.4, §4.2.3 #6–#8).
+
+### Criterion 4 — Loan-program genuine connectivity + honest sourcing
+
+**PASS (reviewed with extra scrutiny per gate instruction).**
+
+- LTV/利率/額度上限 are editable and genuinely drive the model: the §4.6 chain is explicit — LTV+cap → `loanAmount` (with blended-loan overflow) → `initialInvestment` → **both** end-wealths; 利率 → monthly payment/remaining principal/total interest → HOLD, and SELL's remaining-loan payoff. This is wired to concrete existing functions (`calculateMonthlyPayment`, `calculateRemainingPrincipal`) and reflected in the §6 connectivity matrix with four dedicated rows.
+- Applicability limits + fallback: `selfUseOnly` program + non-self-use house type → UI notice + auto-revert to 一般貸款 (AC-005.7, §4.6).
+- **Sourcing is honest, no fabricated precise figures**: each `LOAN_PROGRAM_PROFILES` default is either (a) cited to a real 財政部/台灣銀行/內政部 source with `verified:true`, or (b) `verified:false` and tagged 「待確認佔位值，以實際銀行/官方公告為準」. I specifically probed the one figure most at risk of looking fabricated — 軍公教築巢 `defaultRatePct: 2.185` — and it is `verified:false` with an inline note stating it is the upper「起」bound of the cited台灣銀行 range「2.06%~2.185% 起」, not a confirmed current rate. That is disclosed, not invented. §5.1 explicitly states no real-time underwriting API/MCP exists and forbids fabricating one.
+
+### Criterion 5 — Per-line transparency anti-drift extended to new lines
+
+**PASS.**
+
+- New `FormulaLine`s for end-wealth (SELL/HOLD, V1 and V2 variants), house type, loan program, loan blend, type-specific liquidity note, and the D6 tax-base note are tabulated in §5, all engine-sourced (local-variable interpolation, `ResultsPanel` pure-render). AC-008.1–008.5 restate the anti-drift invariant and extend it (AC-008.3). The sum-to-headline invariant (AC-008.4) is carried for both V1 and V2 with the oracle defined.
+
+### Criterion 6 — Connectivity matrix, no silently-inert control
+
+**PASS.**
+
+- §6 matrix enumerates every driver including the new ones (loan program, LTV, rate, cap, house type, V1/V2 convention) with the exact function each flows through. AC-009.1 requires every control to either drive an output or be labeled 「僅供顯示，不影響計算」, and §6 names the currently-known display-only items (MarketDataPanel liquidity percentile, market YoY).
+
+---
+
+## 3. Verified Assumptions (checked against source, found TRUE)
+
+1. `getDistrictsByCity(city): string[]` exists at `src/data/taiwan-cities.ts:102`, returns `city.districts` or `[]`. ✓ (design §4.2.3 #1)
+2. `CityData.districts: string[]` at `src/types/index.ts:256/258`. ✓
+3. `searchActualSales` at `mcpClient.ts:215` sends `property_type` default `'住宅'` and `months: options?.months || 12` at line 231 — exactly as design §4.2.1 describes for the back-compat path. ✓
+4. The fairness bug is real: `calculateAnalysis` line 817 (`holdAndRent.totalReturn - sellNow.totalReturn`) + line 818 (`* 0.05` relative threshold). ✓ (design §6.1/§7.2)
+5. Forward-N annualization already in engine: `calculator.ts:357 const annualizationYears = scenario.holdingPeriodYears`. The design's claim that §6.2 is already fixed (and must not regress) is TRUE. ✓
+6. The stale/contradictory type comment the design orders fixed is real: `src/types/index.ts:197` `SellNowResult.annualizationYears` still reads「現在出售＝購入至今的實際持有年數」, contradicting the forward-N basis. design §7.2 mandates correcting it. ✓
+7. `fetchDistrictCounts` uses city-level `aggregateSalesByDistrict`, memo key `configId|city|rocYear` (no `main_use`) — so D5's claim that a *new* per-district, `main_use`-keyed function is genuinely required is TRUE, not redundant. ✓
+8. Helpers `rocToTransactionYearRange` (`liquidity.ts:71`), `computeLiquidityScore` (`:94`), `discountPctFromScore` (`:126`) all exist; counts path already uses `transaction_year_range`, never `year_range`. ✓
+9. Worked numbers recomputed independently: SELL 503.5 / CAGR 9.4%, HOLD V1 437.7 / CAGR 6.4%, −2% diff −65.8 → SELL, +3% futureSellingPrice 1522.4 → HOLD. ✓
+10. Dangling reference handled: the planning doc `spec-redesign-plan-2026-10-05.md` named in the step prompt does **not** exist in this worktree, but the spec itself (requirements §6, final bullet) already caught this, removed the dangling citation, and relocated the authoritative worked numbers to `design.md §2`. ✓
+
+## 4. Unverified / Wrong Assumptions
+
+None found. The one path I could not verify at runtime — the live FUNRAISE `search_actual_sales` input-schema parameter name (`main_use` vs alternatives) — the design does not assert as fact; it explicitly flags it as 待探測 and gates it behind a `tools/list` probe (§4.2.1, §8.2). That is the correct treatment of an unverifiable external contract, so it is not a wrong assumption.
+
+---
+
+## 5. Findings
+
+All findings are NIT (non-blocking). None affect the verdict.
+
+### NIT-1 — 軍公教築巢 default rate carries a defensible-but-fragile precise value
+`LOAN_PROGRAM_PROFILES['軍公教築巢'].defaultRatePct = 2.185` is the upper「起」bound of a cited range and is correctly `verified:false` with an explanatory note. This is honest and passes criterion 4. **Suggested (optional) fix**: at implementation, consider surfacing the full range「2.06%~2.185%」in the editable field's helper text rather than a single pinned default, so users do not anchor on the upper bound. Not required for approval.
+
+### NIT-2 — V2 annuity approximation must not survive into shipped code
+Design §1.5 and §2.2b already forbid the equal-annuity approximation (`netRentalCF_y ≈ total/N`) as a shipped state and require amortization-table-derived `yearlyNetRentalCF[]`. This is correctly specified; flagging only so the implementer/QA keep the §8.1 "D1 — V2 逐年複利" test as the gate that enforces it (assert against a per-year array, not an annuity shortcut).
+
+### NIT-3 — Known display-only controls should be re-audited at build time
+§6 lists MarketDataPanel liquidity percentile and market YoY as the current display-only items. Since D3/D5 add type-specific readouts, the implementer should re-run the AC-009.1 silent-failure sweep after wiring house type, to confirm no *new* control (e.g., a beta-type readout) ends up inert without a label. Spec already requires this; noted for execution discipline.
+
+---
+
+## 6. Conclusion
+
+The spec is internally consistent, every structural claim about the existing codebase that I checked is true, the worked numbers reconcile independently (to the cent for the −2% scenario, directionally with an honest engine-oracle for the +3%/+1% scenario), the fairness bug and its fix are precisely located and symmetric, and the data-source honesty bar (cite-or-mark-placeholder) is met with no fabricated-looking figures. All six gate criteria pass with zero HIGH/MEDIUM findings.
+
+**Verdict: APPROVED.**

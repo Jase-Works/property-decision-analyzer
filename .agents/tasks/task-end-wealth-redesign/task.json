@@ -1,0 +1,7 @@
+{
+  "task_id": "task-end-wealth-redesign",
+  "task_description": "End-wealth redesign of property-decision-analyzer per APPROVED spec v3 (D1–D6). Replace biased totalReturn-vs-totalReturn recommendation with symmetric END-WEALTH (頭期款 + totalReturn) comparison + absolute named threshold; add V1/V2 idle-cash conventions; add 6 house types (main_use) wired to type-specific MCP counts/prices; add 4 loan programs with editable LTV/rate/cap that genuinely drive both end-wealths + applicability fallback + honest sourcing; extend per-line transparency anti-drift to all new lines; keep liquidity/transparency/annualization/macro oracles + e2e green. TDD RED→GREEN with spec oracles; MCP mocked in unit tests.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}
