@@ -11,6 +11,28 @@ import type { MacroAssumptions } from './prediction';
 /** 房產類型 */
 export type PropertyType = 'presale' | 'new' | 'existing' | 'old';
 
+/**
+ * 房屋使用類型（對應 FUNRAISE `main_use`；D3，design §4.1）。
+ *
+ * 與 `PropertyType`（屋齡/新舊）併存，語意不同：`HouseUseType` 是使用用途。
+ * 6 個 enum 值即送往 MCP 工具的 `main_use` 字串，逐字相同、不做任何轉換。
+ */
+export type HouseUseType =
+  | '住家用'
+  | '一般事務所'
+  | '辦公用'
+  | '商業用'
+  | '工業用'
+  | '停車空間';
+
+/** 房屋類型 profile（UI 定義 + beta/自用旗標；design §4.1） */
+export interface HouseTypeProfile {
+  type: HouseUseType;
+  definition: string;        // UI 顯示的定義／說明（requirements AC-004.1）
+  isBeta: boolean;           // D3：停車空間 / 工業用 = true（「資料較少，僅供參考」）
+  isSelfUseOnly: boolean;    // 一般視為自用住宅（供 D2 方案適用性判定）；住家用/一般事務所=true
+}
+
 /** 房產基本資料 */
 export interface PropertyData {
   propertyType: PropertyType;
@@ -108,6 +130,14 @@ export interface LiquidityResolved {
   cityDistrictN: number;       // 參與排名的區數（供 UI 揭露）
   transactionYear: number;     // ROC 年
   applied: boolean;            // 是否真的套用了折價（enabled && score!=null && discountPct>0）
+  /**
+   * 件數來源基準（D5，design §4.3；可選，未提供＝沿用整合前的不分類型行為）：
+   *   - 'byType'：以選定 main_use 的 per-district 件數排名（型別化成功）。
+   *   - 'cityWide'：型別化不可得，回退不分類型全城件數。
+   */
+  countsBasis?: 'byType' | 'cityWide';
+  /** 誠實標示（AC-006.6）：型別化回退時供 UI 顯示「流動性以不分類型件數估算」。 */
+  basisLabel?: string;
 }
 
 /** 預估售價來源：使用者輸入 / MCP 區域均價推估 / 成長率公式。 */

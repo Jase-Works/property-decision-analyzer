@@ -16,6 +16,7 @@
 
 import type {
   ExpectedPriceSource,
+  HouseUseType,
   LiquidityResolved,
   LiquiditySettings,
   MarketData,
@@ -255,4 +256,105 @@ export function resolveExpectedSellingPrice(
 
   // 3. 成長率公式（引擎沿用既有行為）
   return { price: null, source: 'growth' }
+}
+
+// ===========================================
+// 型別化流動性解析（D5，design §4.3）
+// ===========================================
+
+/** 型別化回退時的誠實標示（AC-006.6）：UI 顯示件數非該類型，而是全城不分類型估算。 */
+export const LIQUIDITY_BY_TYPE_FALLBACK_LABEL = '流動性以不分類型件數估算'
+
+/**
+ * 型別化流動性解析（design §4.3，D5）。
+ *
+ * **折價算術完全不變**（沿用 computeLiquidityScore / discountPctFromScore）；型別化只改變
+ * 「餵入的 counts 來源」：
+ *   1. 先以 fetchByType（＝ mcpClient.fetchDistrictCountsByType）取該 main_use 的全城各區件數 map。
+ *      WHEN 回傳可用 map（≥2 區）→ 以選定區在該 map 的件數算百分位，countsBasis='byType'。
+ *   2. ELSE 回退 fetchCityWide（＝ mcpClient.fetchDistrictCounts，不分類型全城件數）。
+ *      WHEN 回傳可用 map（≥2 區）→ 以該 map 算百分位，countsBasis='cityWide' 並掛誠實標示
+ *      LIQUIDITY_BY_TYPE_FALLBACK_LABEL（AC-006.6），供 FEAT-004 UI 顯示「流動性以不分類型件數估算」。
+ *   3. ELSE（兩者皆不可得）→ score null、折價 0%、applied false（整合前行為，fail toward no penalty）。
+ *
+ * 以 fetcher 注入（dependency injection）避免 liquidity.ts ↔ mcpClient.ts 循環相依，與既有
+ * aggregateSalesByDistrict(client, …) 的注入風格一致。永不丟錯、永不 block UI（fetcher 本身
+ * graceful 回傳 null；此處再 catch 一次防禦）。
+ *
+ * @param fetchByType   型別化件數 fetcher：(configId, city, rocYear, mainUse) → map|null
+ * @param fetchCityWide 不分類型件數 fetcher：(configId, city, rocYear) → map|null
+ */
+export async function resolveLiquidityByType(
+  settings: LiquiditySettings,
+  configId: string,
+  city: string,
+  district: string,
+  rocYear: number,
+  mainUse: HouseUseType,
+  fetchByType: (
+    configId: string,
+    city: string,
+    rocYear: number,
+    mainUse: HouseUseType,
+  ) => Promise<Record<string, number> | null>,
+  fetchCityWide: (
+    configId: string,
+    city: string,
+    rocYear: number,
+  ) => Promise<Record<string, number> | null>,
+): Promise<LiquidityResolved> {
+  // 無信號時的基底結果（整合前行為；fail toward no penalty）
+  const noSignal = (): LiquidityResolved => ({
+    score: null,
+    discountPct: 0,
+    discountFactor: 1,
+    transactionCount: null,
+    cityDistrictN: 0,
+    transactionYear: rocYear,
+    applied: false,
+  })
+
+  /** 由 counts map 組裝 LiquidityResolved（折價算術不變）。 */
+  const fromCounts = (
+    counts: Record<string, number>,
+    basis: 'byType' | 'cityWide',
+  ): LiquidityResolved => {
+    const values = Object.values(counts)
+    const selectedCount = counts[district] ?? null
+    const score = computeLiquidityScore(selectedCount, values)
+    const { discountPct, discountFactor } = discountPctFromScore(score, settings)
+    const applied = settings.enabled && score !== null && discountPct > 0
+    const resolved: LiquidityResolved = {
+      score,
+      discountPct,
+      discountFactor,
+      transactionCount: selectedCount,
+      cityDistrictN: values.length,
+      transactionYear: rocYear,
+      applied,
+      countsBasis: basis,
+    }
+    if (basis === 'cityWide') resolved.basisLabel = LIQUIDITY_BY_TYPE_FALLBACK_LABEL
+    return resolved
+  }
+
+  try {
+    // 1. 型別化件數（≥2 區由 fetchDistrictCountsByType 的門檻保證）
+    const typed = await fetchByType(configId, city, rocYear, mainUse)
+    if (typed && Object.keys(typed).length >= 2) {
+      return fromCounts(typed, 'byType')
+    }
+
+    // 2. 回退不分類型全城件數 + 誠實標示
+    const cityWide = await fetchCityWide(configId, city, rocYear)
+    if (cityWide && Object.keys(cityWide).length >= 2) {
+      return fromCounts(cityWide, 'cityWide')
+    }
+
+    // 3. 皆不可得 → 無信號
+    return noSignal()
+  } catch {
+    // 防禦：任何例外一律無信號，不丟錯、不 block UI
+    return noSignal()
+  }
 }

@@ -6,8 +6,9 @@
  * 因此會透過 /api/mcp-proxy 進行代理。
  */
 
-import type { MarketData } from '../types';
+import type { MarketData, HouseUseType } from '../types';
 import { rocToTransactionYearRange } from './liquidity';
+import { getDistrictsByCity } from '../data/taiwan-cities';
 
 // ===========================================
 // YoY 假設常數（ASSUMPTION, not real YoY data）
@@ -210,26 +211,52 @@ export class McpClient {
   }
 
   /**
-   * 查詢實價登錄資料
+   * 查詢實價登錄資料（D3/D5：擴充既有方法，支援型別化 main_use 與成交年範圍）。
+   *
+   * Arg 組裝規則（design §4.2.1，鎖定）：
+   *   - WHEN options.mainUse 有值 → 送 `main_use: <value>`（verbatim enum 字串），
+   *     且**省略 property_type**（兩者互斥，避免工具端以 property_type 蓋過 main_use）。
+   *     WHEN 未提供 → 維持既有 `property_type: options.propertyType ?? '住宅'`（向後相容）。
+   *   - WHEN options.rocYear 有值 → 送 `transaction_year_range: rocToTransactionYearRange(rocYear)`，
+   *     且**省略 months**（成交年範圍優先；避免成交年 vs 月數雙重篩選的年份基準不明 bug）。
+   *     WHEN 未提供 → 維持既有 `months: options.months ?? 12`（向後相容）。
+   *   - **一律不送 building_type / year_range**（辦公/商辦用 building_type 會拿到誤導的 0 筆；
+   *     year_range=建物完工年會造成 audit 的 2.7× 混用 bug）。
    */
   async searchActualSales(
     city: string,
     district: string,
     options?: {
-      propertyType?: string;
+      mainUse?: HouseUseType;   // D3/D5：提供時以 main_use 驅動，省略 property_type
+      propertyType?: string;    // 既有：僅在未提供 mainUse 時沿用（預設 '住宅'）
       minArea?: number;
       maxArea?: number;
       months?: number;
+      rocYear?: number;         // 提供時改用 transaction_year_range，省略 months
     }
   ): Promise<ActualSalesResult> {
-    return this.callTool<ActualSalesResult>('search_actual_sales', {
+    const args: Record<string, unknown> = {
       city,
       district,
-      property_type: options?.propertyType || '住宅',
       min_area: options?.minArea,
       max_area: options?.maxArea,
-      months: options?.months || 12,
-    });
+    };
+
+    // 類型維度：mainUse 與 property_type 互斥（main_use 優先）
+    if (options?.mainUse) {
+      args.main_use = options.mainUse; // verbatim enum → main_use 字串
+    } else {
+      args.property_type = options?.propertyType || '住宅';
+    }
+
+    // 年份基準：rocYear（成交年範圍）與 months 互斥（transaction_year_range 優先）
+    if (options?.rocYear !== undefined) {
+      args.transaction_year_range = rocToTransactionYearRange(options.rocYear);
+    } else {
+      args.months = options?.months || 12;
+    }
+
+    return this.callTool<ActualSalesResult>('search_actual_sales', args);
   }
 
   /**
@@ -298,9 +325,76 @@ export async function aggregateSalesByDistrict(
  */
 const districtCountsMemo = new Map<string, Record<string, number>>();
 
-/** 測試用：清空 memo（避免跨測試互相干擾）。 */
+/**
+ * 型別化（by main_use）全城件數 memo（design §4.2.3 第 5 點）。
+ *
+ * memo key = `${configId}|${city}|${rocYear}|${mainUse}`：key 擴充 main_use，
+ * 避免跨類型污染（AC-006.6）——「辦公用」與「住家用」不共用快取。只快取成功結果。
+ */
+const districtCountsByTypeMemo = new Map<string, Record<string, number>>();
+
+/** 測試用：清空所有件數 memo（含型別化；避免跨測試互相干擾）。 */
 export function clearDistrictCountsMemo(): void {
   districtCountsMemo.clear();
+  districtCountsByTypeMemo.clear();
+}
+
+/** 有界併發批次大小（design §4.2.3 第 3 點：一次至多 5 區，避免打爆 proxy）。 */
+const DISTRICT_QUERY_CHUNK = 5;
+
+/**
+ * 取得全城各區「該 main_use 的成交件數」map（district → transaction_count），供型別化流動性排名（design §4.2.3，D5 核心）。
+ *
+ * 行為鎖定：
+ *   1. 區清單來源：getDistrictsByCity(city)；查無城市 → [] → 回傳 null。
+ *   2. 逐區查詢 searchActualSales(city, d, { mainUse, rocYear })（內部送 main_use + transaction_year_range）。
+ *   3. 有界併發（≤5 區一批，Promise.allSettled），**呼叫次數 == 區數**；強依賴 memo。
+ *   4. 件數年份一律 transaction_year_range（具名 helper），NEVER year_range。
+ *   5. memo key 含 main_use（避免跨類型污染）；只快取成功結果。
+ *   6. 某區失敗 → 省略該區（不以 0 代入，0 會壓低百分位）。
+ *   7. 成功區數 < 2 → 回傳 null（無法形成有意義百分位），呼叫端 fallback 不分類型件數。
+ *   8. 任何例外一律收斂為 null、不丟錯、不 block UI（graceful，沿用 fetchDistrictCounts pattern）。
+ */
+export async function fetchDistrictCountsByType(
+  configId: string,
+  city: string,
+  rocYear: number,
+  mainUse: HouseUseType
+): Promise<Record<string, number> | null> {
+  const memoKey = `${configId}|${city}|${rocYear}|${mainUse}`;
+  const cached = districtCountsByTypeMemo.get(memoKey);
+  if (cached) return cached;
+
+  try {
+    const districts = getDistrictsByCity(city);
+    if (districts.length === 0) return null; // 查無城市 → fallback
+
+    const client = new McpClient(configId);
+    const counts: Record<string, number> = {};
+
+    // 有界併發：每批至多 DISTRICT_QUERY_CHUNK 區，逐區查詢；失敗省略該區（不以 0 代入）
+    for (let i = 0; i < districts.length; i += DISTRICT_QUERY_CHUNK) {
+      const chunk = districts.slice(i, i + DISTRICT_QUERY_CHUNK);
+      const settled = await Promise.allSettled(
+        chunk.map((d) => client.searchActualSales(city, d, { mainUse, rocYear }))
+      );
+      settled.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          counts[chunk[idx]] = res.value.transactionCount;
+        }
+        // rejected → 省略該區（NOT 0）
+      });
+    }
+
+    // 成功區數 < 2 → 無法形成百分位 → null（呼叫端回退不分類型）
+    if (Object.keys(counts).length < 2) return null;
+
+    districtCountsByTypeMemo.set(memoKey, counts); // 只快取成功結果
+    return counts;
+  } catch {
+    // 任何例外一律 null（graceful）——不丟錯、不 block UI；不快取失敗
+    return null;
+  }
 }
 
 /**
