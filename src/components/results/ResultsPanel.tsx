@@ -139,10 +139,27 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               <span className="text-gray-600">累計持有成本</span>
               <span className="font-medium text-red-600">-{formatMoney(holdAndRent.totalHoldingCosts)} 萬</span>
             </div>
+            {/* FEAT-002（design §3）：房貸拆成「利息（計入報酬）」+「本金償還（不計入報酬）」，
+                使可見扣除行加總恰等於下方 totalReturn。數值全部直接讀引擎結果，元件不做算術。 */}
             <div className="flex justify-between">
-              <span className="text-gray-600">累計房貸支出</span>
-              <span className="font-medium text-red-600">-{formatMoney(holdAndRent.totalMortgagePayments)} 萬</span>
+              <span className="text-gray-600">累計利息支出</span>
+              <span className="font-medium text-red-600">-{formatMoney(holdAndRent.totalInterestPaid)} 萬</span>
             </div>
+            <div className="flex justify-between">
+              <span className="text-gray-700">累計本金償還</span>
+              <span className="font-medium text-gray-700">-{formatMoney(holdAndRent.principalRepaid)} 萬</span>
+            </div>
+            <p className="text-[10px] text-gray-400 -mt-2">
+              本金償還轉為資產：售屋時從剩餘貸款扣除，非損失（不計入下方總報酬）
+            </p>
+            {/* 全房貸支出 memo：僅供參考，不計入總報酬（灰字、明確標註，不可誤認為扣除行） */}
+            <div className="flex justify-between">
+              <span className="text-gray-400 text-xs">累計房貸支出（利息＋本金）</span>
+              <span className="text-gray-400 text-xs">{formatMoney(holdAndRent.totalMortgagePayments)} 萬</span>
+            </div>
+            <p className="text-[10px] text-gray-400 -mt-2">
+              僅供參考，不計入下方總報酬；其中本金已轉為資產
+            </p>
             <div className="pt-3 border-t border-gray-200">
               <div className="flex justify-between">
                 <span className="text-gray-600">預估未來售價</span>

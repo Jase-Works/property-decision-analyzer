@@ -910,3 +910,91 @@ describe('P1 — 預設 manual 保留基準（Oracle E）', () => {
     expect(hold.totalReturn).not.toBeCloseTo(266.4319179722363, 2)
   })
 })
+
+// ===========================================
+// P2 — RIGHT card reconciles (Oracle B)（FEAT-002）
+// ===========================================
+//
+// design §3 / §7 Oracle B：持有 N 年後出售卡片把單一「累計房貸支出」
+// 拆成「累計利息支出（計入報酬）」+「累計本金償還（不計入報酬，轉為資產）」，
+// 使卡片上「被扣除」的可見行加總恰好等於 headline totalReturn（到分）。
+//
+// 本 describe 鎖定兩件事：
+//   (1) 引擎欄位 Oracle（totalInterestPaid / principalRepaid / totalMortgagePayments），
+//       且 interest + principal === totalMortgagePayments（6 dp）。
+//   (2) UI 契約：ResultsPanel 只讀引擎結果（design §5.1 anti-drift）。拆行的
+//       interest-only 恆等式等於 totalReturn（0.01 內）；而「全房貸」memo 行
+//       （totalMortgagePayments）不進入該加總——以 totalMortgagePayments 取代
+//       totalInterestPaid 會讓恆等式剛好偏離 principalRepaid（本金只能算一次）。
+//   (3) 引擎回傳的 UI-facing breakdown.lines 已把利息/本金拆成兩行，分別標記
+//       「計入報酬」與「不計入報酬」，供 ResultsPanel 直接讀取（元件不做算術）。
+describe('P2 — RIGHT card reconciles (Oracle B)', () => {
+  const r = calculateHoldAndRent(
+    canonicalProperty,
+    canonicalFinancial, // 持有成本 4.2 萬/年
+    canonicalScenario, // 持有 5 年、房價 +3%/年、租金 +2%/年、空置 5%
+    canonicalMarketData, // 折價 OFF（marketData=null）
+  )
+
+  const initialInvestment =
+    canonicalProperty.purchasePrice - canonicalFinancial.loanAmount
+
+  it('引擎欄位 Oracle：利息 ≈ 78.88、本金 ≈ 100.95、全房貸 ≈ 179.83', () => {
+    expect(r.totalInterestPaid).toBeCloseTo(78.88, 1)
+    expect(r.principalRepaid).toBeCloseTo(100.95, 1)
+    expect(r.totalMortgagePayments).toBeCloseTo(179.83, 1)
+  })
+
+  it('利息 + 本金 === 全房貸支出（6 dp）', () => {
+    expect(r.totalInterestPaid + r.principalRepaid).toBeCloseTo(
+      r.totalMortgagePayments,
+      6,
+    )
+  })
+
+  it('拆行（interest-only）可見扣除行加總 === totalReturn（0.01 內）', () => {
+    const deductedSum =
+      r.totalRentalIncome -
+      r.totalHoldingCosts -
+      r.totalInterestPaid +
+      (r.futureSellingPrice -
+        r.futureTransactionCosts -
+        r.futureCapitalGainsTax -
+        r.remainingLoan) -
+      initialInvestment
+    expect(Math.abs(deductedSum - r.totalReturn)).toBeLessThanOrEqual(0.01)
+  })
+
+  it('全房貸 memo 行不計入加總：以 totalMortgagePayments 取代利息會剛好偏離 principalRepaid', () => {
+    const withMemoAsDeduction =
+      r.totalRentalIncome -
+      r.totalHoldingCosts -
+      r.totalMortgagePayments + // 錯誤：把本金也當成損失扣掉
+      (r.futureSellingPrice -
+        r.futureTransactionCosts -
+        r.futureCapitalGainsTax -
+        r.remainingLoan) -
+      initialInvestment
+    // 偏離量恰為 principalRepaid（本金只能算一次）→ 證明 memo 行必須排除在加總外
+    expect(r.totalReturn - withMemoAsDeduction).toBeCloseTo(r.principalRepaid, 6)
+    expect(r.totalReturn - withMemoAsDeduction).toBeCloseTo(100.95, 1)
+  })
+
+  it('UI 契約：breakdown.lines 已拆成利息（計入報酬）+ 本金（不計入報酬）兩行，供元件直接讀', () => {
+    const interestLine = r.breakdown.lines.find(
+      (l) => l.id === 'hold.totalInterestPaid',
+    )
+    const principalLine = r.breakdown.lines.find(
+      (l) => l.id === 'hold.principalRepaid',
+    )
+    expect(interestLine).toBeDefined()
+    expect(principalLine).toBeDefined()
+    // 利息行讀 totalInterestPaid、標記「計入報酬」（非「不計入」）
+    expect(interestLine!.value).toBeCloseTo(r.totalInterestPaid, 6)
+    expect(interestLine!.note).toContain('計入報酬')
+    expect(interestLine!.note).not.toContain('不計入')
+    // 本金行讀 principalRepaid、明確標記「不計入報酬」
+    expect(principalLine!.value).toBeCloseTo(r.principalRepaid, 6)
+    expect(principalLine!.note).toContain('不計入報酬')
+  })
+})
