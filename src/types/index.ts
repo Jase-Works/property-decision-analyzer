@@ -33,6 +33,61 @@ export interface HouseTypeProfile {
   isSelfUseOnly: boolean;    // 一般視為自用住宅（供 D2 方案適用性判定）；住家用/一般事務所=true
 }
 
+// ===========================================
+// 貸款方案（D2，design §4.5/§4.6）
+// ===========================================
+
+/**
+ * 貸款方案（D2）。4 種：一般商業房貸 + 3 種政策優惠。
+ * 政策優惠一般限自用住宅（selfUseOnly），且各有額度上限 / LTV / 利率預設。
+ */
+export type LoanProgram =
+  | '一般貸款'
+  | '新青安'
+  | '軍公教築巢'
+  | '自購住宅利息補貼';
+
+/**
+ * 貸款方案 profile（single source of truth；非魔術數字；design §4.5）。
+ *
+ * 誠實標示（AC-005.6）：`verified=false` 之值為「待確認佔位值」，`note` 必掛該旗標，
+ * 不得虛構精確數字；`verified=true` 之值附官方來源（如新青安引用財政部）。
+ * 所有值使用者可覆寫（resolveLoan 的 overrides）。
+ */
+export interface LoanProgramProfile {
+  program: LoanProgram;        // 方案名（= Record key）
+  source: string;              // 來源機關（誠實標示）
+  defaultLtvPct: number;       // 貸款成數預設（%，可編輯）
+  defaultRatePct: number;      // 利率預設（%，可編輯）
+  loanCapWan: number;          // 額度上限（萬元；可編輯；Infinity → 無上限）
+  verified: boolean;           // true=可由官方來源查證；false=「待確認佔位值」
+  selfUseOnly: boolean;        // 是否一般限自用住宅（適用性限制 AC-005.7）
+  note: string;                // UI 誠實標籤
+}
+
+/** resolveLoan 的可選覆寫（三參數皆可編輯；design §4.6）。 */
+export interface LoanOverrides {
+  ltvPct?: number;             // 覆寫貸款成數（%）
+  ratePct?: number;            // 覆寫方案利率（%）
+  cap?: number;                // 覆寫額度上限（萬元；Infinity → 無上限）
+}
+
+/**
+ * resolveLoan 的解析結果（design §4.6）。
+ *   loanAmount           實際貸款額（含混合貸款補足；萬元）
+ *   blendedRate          供月供/利息計算的（本金加權）利率（%）
+ *   initialInvestment    頭期款 = purchasePrice − loanAmount（萬元）
+ *   appliedProgram       實際採用的方案（適用性回退後可能 != 使用者選的方案）
+ *   applicabilityReverted 是否因適用性限制自動回退為「一般貸款」
+ */
+export interface ResolvedLoan {
+  loanAmount: number;
+  blendedRate: number;
+  initialInvestment: number;
+  appliedProgram: LoanProgram;
+  applicabilityReverted: boolean;
+}
+
 /** 房產基本資料 */
 export interface PropertyData {
   propertyType: PropertyType;
