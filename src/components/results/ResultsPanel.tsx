@@ -111,7 +111,24 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               </div>
               <p className="text-xs text-gray-500 mt-1">
                 年化報酬率：{formatPercent(sellNow.annualizedReturn)}
+                <span className="text-gray-400">（以購入至今 {sellNow.annualizationYears.toFixed(1)} 年計）</span>
               </p>
+              {/* 短期槓桿年化易放大（design §4.2）：基準 < 2 年時提醒參考性。 */}
+              {sellNow.annualizationYears < 2 && (
+                <p className="text-[10px] text-amber-600 mt-1">
+                  ⚠️ 短期槓桿年化易放大，長期較具參考性
+                </p>
+              )}
+              {/* design §4.2 / MED-1：左卡兩視野註記，逐字 render 引擎 breakdown 字串
+                  （不在元件重算；再投資以持有情境年數複利、年化以購入至今計）。 */}
+              {(() => {
+                const reinvestNote = sellNow.breakdown.lines.find(
+                  (l) => l.id === 'sellNow.reinvestmentReturn',
+                )?.note;
+                return reinvestNote ? (
+                  <p className="text-[10px] text-gray-400 mt-1">{reinvestNote}</p>
+                ) : null;
+              })()}
             </div>
           </div>
         </div>
@@ -197,7 +214,14 @@ export function ResultsPanel({ result, holdingYears }: ResultsPanelProps) {
               </div>
               <p className="text-xs text-gray-500 mt-1">
                 年化報酬率：{formatPercent(holdAndRent.annualizedReturn)}
+                <span className="text-gray-400">（以持有 {holdAndRent.annualizationYears} 年計）</span>
               </p>
+              {/* 短期槓桿年化易放大（design §4.2）：基準 < 2 年時提醒參考性。 */}
+              {holdAndRent.annualizationYears < 2 && (
+                <p className="text-[10px] text-amber-600 mt-1">
+                  ⚠️ 短期槓桿年化易放大，長期較具參考性
+                </p>
+              )}
             </div>
           </div>
         </div>

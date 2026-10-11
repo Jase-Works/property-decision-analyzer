@@ -998,3 +998,77 @@ describe('P2 — RIGHT card reconciles (Oracle B)', () => {
     expect(principalLine!.note).toContain('不計入報酬')
   })
 })
+
+// ===========================================
+// FEAT-003 P3 — annualized basis labeled (Oracle C) + MED-1 companion copy
+// ===========================================
+//
+// design §4 / §7 Oracle C：左卡（現在出售）年化以「購入至今」實際持有年數為基準，
+// 右卡（持有出租）年化以「情境持有年數」為基準。兩張卡並排顯示不同視野的年化
+// 若不標註會誤導，故 annualizationYears 必須分別帶上正確基準且彼此不同。
+//
+// Scope lock（design §11.3 / NIT-3）：此處只鎖「有標註的 different-basis」欄位
+// （sellNow.annualizationYears ≈ 購入至今、holdAndRent.annualizationYears = 情境年數、
+// 兩者不同）。§4.2 的 optional same-horizon 年化配對刻意「不」在此斷言、保持
+// non-blocking、可缺席。
+//
+// MED-1 companion copy：Vitest 為 environment:'node'、無 DOM，無法 render React，
+// 因此改以「引擎 breakdown 字串包含必備兩視野註記子字串」來鎖定該文案不會被
+// 悄悄移除（左卡 sellNow.breakdown 的某行 note/formula 或總公式必含
+// '兩者時間基準不同，故指數不同'）。元件只是逐字 render 這個引擎字串。
+
+describe('P3 — annualized basis labeled (Oracle C)', () => {
+  // purchaseDate ≈ 3.6 年前（固定負偏移，不受執行時刻影響）→ 左卡年化基準 ≈ 3.6。
+  const THREE_POINT_SIX_YEARS_AGO = new Date(
+    Date.now() - 3.6 * 365 * 24 * 60 * 60 * 1000,
+  )
+    .toISOString()
+    .slice(0, 10)
+  const propertyC: PropertyData = {
+    ...canonicalProperty,
+    purchaseDate: THREE_POINT_SIX_YEARS_AGO,
+  }
+  // holdingPeriodYears = 1 → 右卡年化基準 = 1。
+  const scenarioC: ScenarioData = {
+    ...canonicalScenario,
+    holdingPeriodYears: 1,
+  }
+
+  const sellNow = calculateSellNow(
+    propertyC,
+    canonicalFinancial,
+    scenarioC,
+    canonicalMarketData,
+  )
+  const holdAndRent = calculateHoldAndRent(
+    propertyC,
+    canonicalFinancial,
+    scenarioC,
+    canonicalMarketData,
+  )
+
+  it('左卡 annualizationYears ≈ 3.6（購入至今）', () => {
+    expect(sellNow.annualizationYears).toBeCloseTo(3.6, 1)
+  })
+
+  it('右卡 annualizationYears === 1（持有情境年數）', () => {
+    expect(holdAndRent.annualizationYears).toBe(1)
+  })
+
+  it('兩卡年化基準不同（避免 UI 顯示相同視野而誤導）', () => {
+    expect(sellNow.annualizationYears).not.toBeCloseTo(
+      holdAndRent.annualizationYears,
+      1,
+    )
+  })
+
+  it('MED-1 companion copy：左卡 breakdown 含必備兩視野註記子字串（.ts 鎖定，不可被悄悄移除）', () => {
+    // 把左卡 breakdown 的所有可見字串（各行 formula/note + 總公式）串起來，
+    // 斷言含設計 §4.2 / MED-1 強制文案的關鍵子字串。
+    const copyBlob =
+      sellNow.breakdown.lines
+        .map((l) => `${l.formula} ${l.note ?? ''}`)
+        .join(' ') + ` ${sellNow.breakdown.totalFormula}`
+    expect(copyBlob).toContain('兩者時間基準不同，故指數不同')
+  })
+})
