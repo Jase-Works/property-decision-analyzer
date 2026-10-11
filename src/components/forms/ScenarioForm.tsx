@@ -10,6 +10,7 @@ import type {
   LiquidityResolved,
   ExpectedPriceSource,
 } from '../../types';
+import type { MacroAssumptions } from '../../types/prediction';
 import { LIQUIDITY_DISCOUNT } from '../../utils/liquidity';
 
 interface ScenarioFormProps {
@@ -25,6 +26,12 @@ interface ScenarioFormProps {
   onUserPriceChange: (price: number | undefined) => void;
   resolvedPriceSource: ExpectedPriceSource;
   mcpDerivedPrice: number | null;
+  // 成長率來源（SSOT；design §1.2）。toggle UI 於 FEAT-004 實作，
+  // 此處先接上 props + setters，使 App 能下傳 macro 假設與模式（可選以利漸進導入）。
+  growthMode?: 'macro' | 'manual';
+  onGrowthModeChange?: (mode: 'macro' | 'manual') => void;
+  macroAssumptions?: MacroAssumptions;
+  onMacroAssumptionsChange?: (macro: MacroAssumptions) => void;
 }
 
 /** 預估售價來源 → 中文 caption。 */

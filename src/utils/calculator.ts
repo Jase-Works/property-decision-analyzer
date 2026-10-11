@@ -12,8 +12,26 @@ import type {
   SellNowResult,
   HoldAndRentResult,
   YearlyProjection,
+  FormulaLine,
+  CardBreakdown,
 } from '../types';
 import { resolveExpectedSellingPrice } from './liquidity';
+
+/**
+ * 共用金額格式化（萬元，預設 1 dp），與 ResultsPanel.formatMoney 的捨入一致。
+ *
+ * 透明度分解（design §5.2）要求：公式字串中代入的數字字面，必須與卡片上
+ * 顯示的數字「位數一致」，才能讓使用者手算對得起來、且說明不會與計算漂移。
+ * 因此這裡用與 ResultsPanel 相同的 toLocaleString('zh-TW', 1dp) 規則。
+ */
+export function formatMoneyBreakdown(value: number, decimals: number = 1): string {
+  return value.toLocaleString('zh-TW', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+/** 內部簡寫：萬元 1 dp 格式化（供引擎建構 breakdown 公式字串）。 */
+const f = (v: number): string => formatMoneyBreakdown(v);
 
 // ===========================================
 // 常數設定
@@ -174,7 +192,9 @@ export function calculateEffectiveAnnualRent(
  * @returns 第 year 年的「現在出售」累積總報酬（萬元）
  */
 export function sellNowTrajectory(
-  sellNow: SellNowResult,
+  // 只讀 pureProfit / netProceeds；以 Pick 放寬型別，讓內部可餵「尚未補齊
+  // breakdown/annualizationYears」的中間物件（完整 SellNowResult 仍可指派，行為不變）。
+  sellNow: Pick<SellNowResult, 'pureProfit' | 'netProceeds'>,
   year: number,
   alternativeInvestmentReturn: number
 ): number {
@@ -303,22 +323,8 @@ export function calculateSellNow(
   // 流動性折價 telemetry（誠實顯示用）：折價前毛價 + 實際套用的折價 %
   const appliedLiquidityDiscountPct = scenario.liquidity?.discountPct ?? 0;
 
-  const partial: SellNowResult = {
-    estimatedSellingPrice,
-    transactionCosts,
-    remainingLoan,
-    capitalGainsTax,
-    netProceeds,
-    initialInvestment,
-    pureProfit,
-    reinvestmentReturn: 0,
-    totalReturn: pureProfit,
-    annualizedReturn: 0,
-    appliedLiquidityDiscountPct,
-    grossSellingPriceBeforeDiscount: grossSellingPrice,
-  };
   const totalReturn = sellNowTrajectory(
-    partial,
+    { pureProfit, netProceeds },
     scenario.holdingPeriodYears,
     scenario.alternativeInvestmentReturn
   );
@@ -332,7 +338,81 @@ export function calculateSellNow(
     totalReturn,
     holdingYears
   );
-  
+
+  // 年化基準年數（design §4）：現在出售以「購入至今」的實際持有年數為基準。
+  const annualizationYears = holdingYears;
+
+  // 透明度分解（design §5；FEAT-001 建立核心行與總公式，字串數字取自上方 local，
+  // 與計算同源、不另行重算 → 不漂移。完整逐行文案與 UI expander 於 FEAT-004 擴充）。
+  const lines: FormulaLine[] = [
+    {
+      id: 'sellNow.estimatedSellingPrice',
+      label: '預估售價',
+      value: estimatedSellingPrice,
+      unit: '萬',
+      formula: `毛價 ${f(grossSellingPrice)} × (1 − 流動性折價 ${appliedLiquidityDiscountPct}%) = ${f(estimatedSellingPrice)}`,
+      note: appliedLiquidityDiscountPct > 0
+        ? '高流動性區折價小（成交件數多→百分位高→折價%低）'
+        : '未套用流動性折價',
+    },
+    {
+      id: 'sellNow.transactionCosts',
+      label: '交易成本',
+      value: transactionCosts,
+      unit: '萬',
+      formula: `售價 ${f(estimatedSellingPrice)} × (4% 仲介 + 0.1% 印花) + 3 代書 = ${f(transactionCosts)}`,
+    },
+    {
+      id: 'sellNow.remainingLoan',
+      label: '清償貸款',
+      value: remainingLoan,
+      unit: '萬',
+      formula: `購入貸款依已持有 ${f(holdingYears)} 年攤還後之剩餘本金 = ${f(remainingLoan)}`,
+    },
+    {
+      id: 'sellNow.capitalGainsTax',
+      label: '房地合一稅',
+      value: capitalGainsTax,
+      unit: '萬',
+      formula: `max(售價 ${f(estimatedSellingPrice)} − 購入價 ${f(property.purchasePrice)}, 0) × 稅率 ${getCapitalGainsTaxRate(holdingYears) * 100}% = ${f(capitalGainsTax)}`,
+      note: `持有 ${f(holdingYears)} 年`,
+    },
+    {
+      id: 'sellNow.netProceeds',
+      label: '淨收入（賣房後現金）',
+      value: netProceeds,
+      unit: '萬',
+      formula: `售價 ${f(estimatedSellingPrice)} − 交易 ${f(transactionCosts)} − 清償 ${f(remainingLoan)} − 稅 ${f(capitalGainsTax)} = ${f(netProceeds)}`,
+    },
+    {
+      id: 'sellNow.initialInvestment',
+      label: '初始投入（頭期款）',
+      value: initialInvestment,
+      unit: '萬',
+      formula: `購入價 ${f(property.purchasePrice)} − 貸款 ${f(financial.loanAmount)} = ${f(initialInvestment)}`,
+    },
+    {
+      id: 'sellNow.pureProfit',
+      label: '純獲利',
+      value: pureProfit,
+      unit: '萬',
+      formula: `淨收入 ${f(netProceeds)} − 初始投入 ${f(initialInvestment)} = ${f(pureProfit)}`,
+    },
+    {
+      id: 'sellNow.reinvestmentReturn',
+      label: '再投資報酬',
+      value: reinvestmentReturn,
+      unit: '萬',
+      formula: `淨收入 ${f(netProceeds)} × ((1 + 替代報酬 ${scenario.alternativeInvestmentReturn}%)^${scenario.holdingPeriodYears} − 1) = ${f(reinvestmentReturn)}`,
+      // design §4.2 / MED-1：左卡兩視野註記（再投資以持有情境年數複利；年化以購入至今計）。
+      note: `再投資以持有情境年數 ${scenario.holdingPeriodYears} 年複利（與右卡同視野）；年化則以購入至今 ${f(annualizationYears)} 年為基準（兩者時間基準不同，故指數不同）。`,
+    },
+  ];
+  const breakdown: CardBreakdown = {
+    lines,
+    totalFormula: `純獲利 ${f(pureProfit)} + 再投資報酬 ${f(reinvestmentReturn)} = ${f(totalReturn)}`,
+  };
+
   return {
     estimatedSellingPrice,
     transactionCosts,
@@ -344,6 +424,8 @@ export function calculateSellNow(
     reinvestmentReturn,
     totalReturn,
     annualizedReturn,
+    annualizationYears,
+    breakdown,
     appliedLiquidityDiscountPct,
     grossSellingPriceBeforeDiscount: grossSellingPrice,
   };
@@ -448,7 +530,87 @@ export function calculateHoldAndRent(
     totalReturn,
     years
   );
-  
+
+  // 年化基準年數（design §4）：持有出租以「情境持有年數」為基準。
+  const annualizationYears = years;
+
+  // 透明度分解（design §5；FEAT-001 建立核心行與總公式，字串數字取自上方 local，
+  // 與計算同源、不另行重算 → 不漂移。P2 利息/本金拆行與 UI expander 於 FEAT-002/004 擴充）。
+  const lines: FormulaLine[] = [
+    {
+      id: 'hold.totalRentalIncome',
+      label: '累計租金收入',
+      value: totalRentalIncome,
+      unit: '萬',
+      formula: `Σ 第1..${years}年 有效年租（含 ${scenario.rentGrowthRate}%/年成長、${financial.vacancyRate}% 空置）= ${f(totalRentalIncome)}`,
+    },
+    {
+      id: 'hold.totalHoldingCosts',
+      label: '累計持有成本',
+      value: totalHoldingCosts,
+      unit: '萬',
+      formula: `年持有成本 ${f(annualHoldingCosts)} × ${years} 年 = ${f(totalHoldingCosts)}`,
+    },
+    {
+      id: 'hold.totalInterestPaid',
+      label: '累計利息支出',
+      value: totalInterestPaid,
+      unit: '萬',
+      formula: `累計房貸 ${f(totalMortgagePayments)} − 已還本金 ${f(principalRepaid)} = ${f(totalInterestPaid)}`,
+      note: '計入報酬',
+    },
+    {
+      id: 'hold.principalRepaid',
+      label: '累計本金償還',
+      value: principalRepaid,
+      unit: '萬',
+      formula: `${f(principalRepaid)}（轉為資產：售屋時從剩餘貸款扣除，非損失）`,
+      note: '不計入報酬（本金償還轉為資產）',
+    },
+    {
+      id: 'hold.futureSellingPrice',
+      label: '預估未來售價',
+      value: futureSellingPrice,
+      unit: '萬',
+      formula: `今日售價 ${f(currentPrice)} × (1 + 房價年增率 ${scenario.priceGrowthRate}%)^${years} × (1 − 流動性折價 ${appliedLiquidityDiscountPct}%) = ${f(futureSellingPrice)}`,
+    },
+    {
+      id: 'hold.futureTransactionCosts',
+      label: '未來交易成本',
+      value: futureTransactionCosts,
+      unit: '萬',
+      formula: `未來售價 ${f(futureSellingPrice)} × (4% + 0.1%) + 3 = ${f(futureTransactionCosts)}`,
+    },
+    {
+      id: 'hold.futureCapitalGainsTax',
+      label: `房地合一稅（${years}年後）`,
+      value: futureCapitalGainsTax,
+      unit: '萬',
+      formula: `max(未來售價 ${f(futureSellingPrice)} − 購入價 ${f(property.purchasePrice)}, 0) × ${futureTaxRate * 100}% = ${f(futureCapitalGainsTax)}`,
+    },
+    {
+      id: 'hold.remainingLoan',
+      label: '清償剩餘貸款',
+      value: remainingFuture,
+      unit: '萬',
+      formula: `攤還 ${f(currentHoldingYears)}+${years} 年後之剩餘本金 = ${f(remainingFuture)}`,
+    },
+    {
+      id: 'hold.initialInvestment',
+      label: '初始投入（頭期款）',
+      value: initialInvestment,
+      unit: '萬',
+      formula: `購入價 ${f(property.purchasePrice)} − 貸款 ${f(financial.loanAmount)} = ${f(initialInvestment)}`,
+    },
+  ];
+  const breakdown: CardBreakdown = {
+    lines,
+    totalFormula:
+      `租金 ${f(totalRentalIncome)} − 持有 ${f(totalHoldingCosts)} − 利息 ${f(totalInterestPaid)} + ` +
+      `(未來售價 ${f(futureSellingPrice)} − 交易 ${f(futureTransactionCosts)} − 稅 ${f(futureCapitalGainsTax)} − 剩餘貸款 ${f(remainingFuture)}) − ` +
+      `初始投入 ${f(initialInvestment)} = ${f(totalReturn)}`,
+  };
+
   return {
     totalRentalIncome,
     totalHoldingCosts,
@@ -461,6 +623,8 @@ export function calculateHoldAndRent(
     futureCapitalGainsTax,
     totalReturn,
     annualizedReturn,
+    annualizationYears,
+    breakdown,
     appliedLiquidityDiscountPct,
     grossSellingPriceBeforeDiscount: grossFutureSellingPrice,
   };

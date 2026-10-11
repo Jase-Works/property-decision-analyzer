@@ -19,6 +19,7 @@ import {
   generateYearlyProjections,
   sellNowTrajectory,
 } from './calculator'
+import { resolveGrowthRates, getScenarioAssumptions } from './predictor'
 import type {
   PropertyData,
   FinancialData,
@@ -784,5 +785,128 @@ describe('D-USERPRICE #7 — 使用者 current-price 覆寫 + precedence', () =>
     const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
     expect(sellNow.grossSellingPriceBeforeDiscount).toBeCloseTo(2300, 6)
     expect(sellNow.estimatedSellingPrice).toBeCloseTo(2185, 6) // 2300 × 0.95
+  })
+})
+
+// ===========================================
+// FEAT-001 P1 — macro slider 真的推動 headline（Oracle A，design §7）
+// ===========================================
+//
+// Pinned fixture（design §7 Oracle A）：購入 1000 / 貸款 800 @2.1%/30、
+// 持有情境 5 年、purchaseDate ≈ 8 年前 → currentHoldingYears ≈ 8 →
+// 期末總持有 ≈ 13 年 > 10 → getCapitalGainsTaxRate 在 7.01% 與 8.61% 兩步
+// 皆回傳固定 overTenYears = 0.10（稅率跨步不變），流動性 OFF（discountFactor=1）。
+// 因此「提高房價年增率 → futureSellingPrice 與 totalReturn 嚴格變大」對此
+// pinned fixture 無條件成立（稅率相同、稅前增益成長快於 10% 稅扣回）。
+// 這證明 macro slider 的改變確實傳導到卡片 headline。
+
+describe('P1 — macro slider 推動 headline（Oracle A）', () => {
+  // purchaseDate ≈ 8 年前（固定負偏移，避免受執行時刻影響），
+  // 使 calculateHoldingYears ≈ 8，期末總持有 ≈ 13 年。
+  const EIGHT_YEARS_AGO = new Date(Date.now() - 8 * 365 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10)
+  const propertyA: PropertyData = {
+    ...canonicalProperty,
+    purchaseDate: EIGHT_YEARS_AGO,
+  }
+  const financialA: FinancialData = { ...canonicalFinancial }
+  // 流動性 OFF（不帶 liquidity → discountFactor=1），隔離成長率效果。
+  const scenarioAtRate = (priceGrowthRate: number, rentGrowthRate: number): ScenarioData => ({
+    ...canonicalScenario,
+    holdingPeriodYears: 5,
+    priceGrowthRate,
+    rentGrowthRate,
+  })
+
+  // baseline macro（cpi 2.0）→ price 7.01 / rent 6.102
+  const baselineMacro = getScenarioAssumptions('baseline')
+  const g701 = resolveGrowthRates('macro', { priceGrowthRate: 0, rentGrowthRate: 0 }, baselineMacro)
+  // CPI 2.0 → 4.0：price 7.01 → 8.61（+0.8·2.0）；rent 隨之上升
+  const higherCpiMacro = { ...baselineMacro, cpiGrowthRate: 4.0 }
+  const g861 = resolveGrowthRates('macro', { priceGrowthRate: 0, rentGrowthRate: 0 }, higherCpiMacro)
+
+  it('resolveGrowthRates macro：baseline≈7.01、CPI 升到 4.0≈8.61', () => {
+    expect(g701.priceGrowthRate).toBeCloseTo(7.01, 2)
+    expect(g861.priceGrowthRate).toBeCloseTo(8.61, 2)
+  })
+
+  it('futureSellingPrice 與 totalReturn 隨 macro 房價年增率嚴格變大', () => {
+    const hold701 = calculateHoldAndRent(
+      propertyA, financialA, scenarioAtRate(g701.priceGrowthRate, g701.rentGrowthRate), canonicalMarketData,
+    )
+    const hold861 = calculateHoldAndRent(
+      propertyA, financialA, scenarioAtRate(g861.priceGrowthRate, g861.rentGrowthRate), canonicalMarketData,
+    )
+    expect(hold861.futureSellingPrice).toBeGreaterThan(hold701.futureSellingPrice)
+    expect(hold861.totalReturn).toBeGreaterThan(hold701.totalReturn)
+  })
+
+  it('兩結果皆帶有有限 annualizationYears 與非空 breakdown.lines', () => {
+    const hold = calculateHoldAndRent(
+      propertyA, financialA, scenarioAtRate(g701.priceGrowthRate, g701.rentGrowthRate), canonicalMarketData,
+    )
+    const sell = calculateSellNow(
+      propertyA, financialA, scenarioAtRate(g701.priceGrowthRate, g701.rentGrowthRate), canonicalMarketData,
+    )
+    expect(Number.isFinite(hold.annualizationYears)).toBe(true)
+    expect(hold.breakdown.lines.length).toBeGreaterThan(0)
+    expect(Number.isFinite(sell.annualizationYears)).toBe(true)
+    expect(sell.breakdown.lines.length).toBeGreaterThan(0)
+    // 右卡年化基準 = 持有情境年數 5；左卡 = 購入至今 ≈ 8（兩者不同視野）
+    expect(hold.annualizationYears).toBeCloseTo(5, 10)
+    expect(sell.annualizationYears).toBeGreaterThan(6)
+  })
+})
+
+// ===========================================
+// FEAT-001 P1 — 預設 growthMode=manual 保留基準（Oracle E，design §7 / §1.4）
+// ===========================================
+//
+// 無聲基準漂移保護：以 resolveGrowthRates('manual', …) 解析成長率再餵進引擎，
+// 必須逐字沿用手調 price/rent，因此重現既有 LIQUIDITY #regression 全精度基準
+// （oracleFinancial / oracleScenario：price 3 / rent 2 →
+//  sellNow ≈ -0.9000762499999411、hold ≈ 266.4319179722363）。
+// 唯一能改變數字的方式是切到 'macro' 模式——這裡一併驗證切換後數字確實改變。
+//
+// 註：此處用 oracleScenario（price 3 / rent 2）而非 App 的新預設（price 2 /
+// rent 1），因為 §7 Oracle E 的鎖定值 -0.9000762… / 266.4319… 是以 price 3 /
+// rent 2 的 canonical/oracle 輸入產生的；重點在「manual 解析器為 passthrough、
+// 不漂移」，故以該組輸入的既有 oracle 當鎖。
+
+describe('P1 — 預設 manual 保留基準（Oracle E）', () => {
+  const baselineMacro = getScenarioAssumptions('baseline')
+
+  it('resolveGrowthRates(manual) passthrough → 引擎重現 LIQUIDITY #regression 全精度基準', () => {
+    const manual = {
+      priceGrowthRate: oracleScenario.priceGrowthRate, // 3
+      rentGrowthRate: oracleScenario.rentGrowthRate, // 2
+    }
+    const g = resolveGrowthRates('manual', manual, baselineMacro)
+    const scenario: ScenarioData = {
+      ...oracleScenario,
+      priceGrowthRate: g.priceGrowthRate,
+      rentGrowthRate: g.rentGrowthRate,
+    }
+    const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    const hold = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    expect(sellNow.totalReturn).toBeCloseTo(-0.9000762499999411, 6)
+    expect(hold.totalReturn).toBeCloseTo(266.4319179722363, 6)
+  })
+
+  it('切到 macro 是唯一改變數字的方式（hold.totalReturn 不同於 manual 基準）', () => {
+    const g = resolveGrowthRates(
+      'macro',
+      { priceGrowthRate: oracleScenario.priceGrowthRate, rentGrowthRate: oracleScenario.rentGrowthRate },
+      baselineMacro,
+    )
+    const scenario: ScenarioData = {
+      ...oracleScenario,
+      priceGrowthRate: g.priceGrowthRate, // 7.01（≠ 3）
+      rentGrowthRate: g.rentGrowthRate, // 6.102（≠ 2）
+    }
+    const hold = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+    // macro 推得的房價年增率較高 → 數字必然偏離 manual 基準
+    expect(hold.totalReturn).not.toBeCloseTo(266.4319179722363, 2)
   })
 })

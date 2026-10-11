@@ -22,7 +22,9 @@ import type {
   LiquiditySettings,
   LiquidityResolved,
 } from './types';
+import type { MacroAssumptions } from './types/prediction';
 import { calculateAnalysis } from './utils/calculator';
+import { resolveGrowthRates, getScenarioAssumptions } from './utils/predictor';
 import { LIQUIDITY_DISCOUNT, resolveLiquidity, resolveExpectedSellingPrice } from './utils/liquidity';
 import marketDataCache from './data/market-data-cache.json';
 
@@ -72,6 +74,13 @@ function App() {
   const [financialData, setFinancialData] = useState<FinancialData>(defaultFinancialData);
   const [scenarioData, setScenarioData] = useState<ScenarioData>(defaultScenarioData);
   const [scenarioModified, setScenarioModified] = useState(false); // 追蹤使用者是否手動修改過情境假設
+  // 成長率 SSOT（design §1.2）：macro 假設 + 成長率來源模式。
+  // 預設 growthMode='manual' → 首次載入完全重現既有基準數字（§1.4 無聲漂移保護）；
+  // 使用者需明確切到 'macro' 才讓總體假設驅動卡片 headline。
+  const [macroAssumptions, setMacroAssumptions] = useState<MacroAssumptions>(() =>
+    getScenarioAssumptions('baseline'),
+  );
+  const [growthMode, setGrowthMode] = useState<'macro' | 'manual'>('manual');
   const [liquiditySettings, setLiquiditySettings] = useState<LiquiditySettings>(defaultLiquiditySettings);
   const [userExpectedSellingPrice, setUserExpectedSellingPrice] = useState<number | undefined>(undefined);
   const [result, setResult] = useState<AnalysisResult | null>(null);
@@ -171,8 +180,19 @@ function App() {
       CACHE_TRANSACTION_YEAR
     );
 
+    // 成長率 SSOT（design §1.2 / §1.3）：由 growthMode 決定卡片實際採用的
+    // price/rent 成長率。manual → 逐字沿用手調值（＝既有基準）；macro → 由手調
+    // what-if 模型推得（移動 CPI/薪資/人口 slider 即改變 headline）。
+    const growth = resolveGrowthRates(
+      growthMode,
+      { priceGrowthRate: scenarioData.priceGrowthRate, rentGrowthRate: scenarioData.rentGrowthRate },
+      macroAssumptions,
+    );
+
     const scenarioWithParams: ScenarioData = {
       ...scenarioData,
+      priceGrowthRate: growth.priceGrowthRate, // ← 卡片由解析後的成長率驅動
+      rentGrowthRate: growth.rentGrowthRate,
       liquidity,
       userExpectedSellingPrice, // 預估目前售價（undefined → §5.1 precedence 回退）
     };
@@ -184,7 +204,7 @@ function App() {
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, liquiditySettings, userExpectedSellingPrice]);
+  }, [propertyData, financialData, scenarioData, marketData, liquiditySettings, userExpectedSellingPrice, growthMode, macroAssumptions]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -280,6 +300,10 @@ function App() {
               onUserPriceChange={setUserExpectedSellingPrice}
               resolvedPriceSource={resolvedPriceSource}
               mcpDerivedPrice={mcpDerivedPrice}
+              growthMode={growthMode}
+              onGrowthModeChange={setGrowthMode}
+              macroAssumptions={macroAssumptions}
+              onMacroAssumptionsChange={setMacroAssumptions}
             />
 
             {/* 計算按鈕 */}
@@ -334,6 +358,14 @@ function App() {
               propertyArea={propertyData.area}
               scenarioData={scenarioData}
               expectedMonthlyRent={financialData.expectedMonthlyRent}
+              growthContext={{
+                mode: growthMode,
+                manual: {
+                  priceGrowthRate: scenarioData.priceGrowthRate,
+                  rentGrowthRate: scenarioData.rentGrowthRate,
+                },
+                macro: macroAssumptions,
+              }}
             />
           </div>
         )}

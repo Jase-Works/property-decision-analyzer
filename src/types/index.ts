@@ -141,6 +141,29 @@ export interface MarketData {
 }
 
 // ===========================================
+// 透明度分解（transparency breakdown；design §5.2）
+// ===========================================
+
+/**
+ * 單一計算明細行。value 與 formula 字串中代入的數字，皆直接取自引擎自身
+ * 已算出的 local 變數（不另行重算），確保「說明」與「計算」永遠一致、不漂移。
+ */
+export interface FormulaLine {
+  id: string;                        // 穩定鍵，如 'sellNow.estimatedSellingPrice'
+  label: string;                     // 顯示名稱，如 '預估售價'
+  value: number;                     // 引擎實際數值（依 unit 為 萬 / % / 元）
+  unit: '萬' | '%' | '元' | '';      // 數值單位
+  formula: string;                   // 已代入實際數值的人類可讀公式
+  note?: string;                     // 易誤讀規則提示（如「本金償還轉為資產，不計入報酬」）
+}
+
+/** 一張卡片的完整計算分解：逐行明細 + headline 總公式。 */
+export interface CardBreakdown {
+  lines: FormulaLine[];              // 依顯示順序排列的逐行明細
+  totalFormula: string;             // headline 總報酬公式（已代入實際數值）
+}
+
+// ===========================================
 // 分析結果
 // ===========================================
 
@@ -156,6 +179,8 @@ export interface SellNowResult {
   reinvestmentReturn: number;        // 再投資報酬（萬元）
   totalReturn: number;               // 總報酬（萬元）= 純獲利 + 再投資報酬
   annualizedReturn: number;          // 年化報酬率（%）
+  annualizationYears: number;        // 年化基準年數（現在出售＝購入至今的實際持有年數；design §4）
+  breakdown: CardBreakdown;          // 透明度分解：逐行明細 + 總公式（engine-sourced；design §5）
   // 流動性折價 telemetry（誠實顯示用；未套用時可為 undefined）
   appliedLiquidityDiscountPct?: number;        // 實際套用的流動性折價 %（0 → 未折價）
   grossSellingPriceBeforeDiscount?: number;    // 折價前的毛售價（萬元）
@@ -174,6 +199,8 @@ export interface HoldAndRentResult {
   futureCapitalGainsTax: number;     // 未來房地合一稅（萬元）
   totalReturn: number;               // 總報酬（萬元）
   annualizedReturn: number;          // 年化報酬率（%）
+  annualizationYears: number;        // 年化基準年數（持有出租＝scenario.holdingPeriodYears；design §4）
+  breakdown: CardBreakdown;          // 透明度分解：逐行明細 + 總公式（engine-sourced；design §5）
   // 流動性折價 telemetry（誠實顯示用；未套用時可為 undefined）
   appliedLiquidityDiscountPct?: number;        // 實際套用的流動性折價 %（0 → 未折價）
   grossSellingPriceBeforeDiscount?: number;    // 折價前的毛（未來）售價（萬元）

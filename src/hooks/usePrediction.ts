@@ -17,14 +17,35 @@ import {
   getLatestEconomicData,
 } from '../utils/predictor';
 
+/**
+ * 成長率情境（SSOT；design §2 wiring A）。由 App 統一解析後下傳，
+ * 讓「卡片」與「圖表」用同一組規則：
+ *   - mode==='manual'：把使用者手調 price/rent 設為 override，chart 與卡片一致。
+ *   - mode==='macro' ：不設 override，chart 直接跑 macro what-if 模型。
+ */
+export interface GrowthContext {
+  mode: 'macro' | 'manual';
+  manual: { priceGrowthRate: number; rentGrowthRate: number };
+  macro: MacroAssumptions;
+}
+
 interface UsePredictionProps {
   city: string;
   district: string;
   currentPricePerPing: number;
   currentMonthlyRent: number;
   propertyArea: number;
-  /** 使用者輸入的情境假設（可選），若提供則會覆蓋成長率 */
+  /**
+   * 使用者輸入的情境假設（可選）。保留供顯示來源指示器之用；
+   * 成長率是否覆蓋改由 growthContext（mode-driven）決定，不再無條件注入。
+   */
   scenarioData?: ScenarioData;
+  /**
+   * 成長率情境（SSOT；design §2 wiring A）。提供時，僅在 mode==='manual'
+   * 設定 override（讓圖表與卡片一致）；mode==='macro' 時不設 override，
+   * 讓 generatePrediction 直接以 macro 假設運行模型。未提供時維持無 override。
+   */
+  growthContext?: GrowthContext;
 }
 
 interface UsePredictionReturn {
@@ -56,34 +77,18 @@ interface UsePredictionReturn {
   recalculate: () => void;
 }
 
-/**
- * 從 scenarioData 建立包含成長率覆蓋的 MacroAssumptions
- */
-function createAssumptionsWithOverrides(
-  baseAssumptions: MacroAssumptions,
-  scenarioData?: ScenarioData
-): MacroAssumptions {
-  if (!scenarioData) {
-    return baseAssumptions;
-  }
-  
-  return {
-    ...baseAssumptions,
-    // 使用 scenarioData 的成長率作為覆蓋值
-    priceGrowthRateOverride: scenarioData.priceGrowthRate,
-    rentGrowthRateOverride: scenarioData.rentGrowthRate,
-  };
-}
-
 export function usePrediction(props: UsePredictionProps): UsePredictionReturn {
-  const { city, district, currentPricePerPing, currentMonthlyRent, propertyArea, scenarioData } = props;
+  // scenarioData 保留於 props 型別（供呼叫端相容與來源顯示），
+  // 但成長率覆蓋已改由 growthContext 驅動，故此處不解構為區域變數（避免 unused）。
+  const { city, district, currentPricePerPing, currentMonthlyRent, propertyArea, growthContext } = props;
 
   // 狀態
   const [scenario, setScenarioState] = useState<PredefinedScenario>('baseline');
-  const [assumptions, setAssumptions] = useState<MacroAssumptions>(() => {
-    const baseAssumptions = getScenarioAssumptions('baseline');
-    return createAssumptionsWithOverrides(baseAssumptions, scenarioData);
-  });
+  // 初始假設只用基準情境；成長率覆蓋改由 growthContext（mode-driven）決定，
+  // 不再於 useState 無條件注入 scenarioData（移除舊的 always-on 行為，design §2）。
+  const [assumptions, setAssumptions] = useState<MacroAssumptions>(() =>
+    getScenarioAssumptions('baseline'),
+  );
   const [horizon, setHorizonState] = useState<PredictionHorizon>(3);
   const [prediction, setPrediction] = useState<PredictionResult | null>(null);
   const [isCalculating, setIsCalculating] = useState(false);
@@ -92,25 +97,46 @@ export function usePrediction(props: UsePredictionProps): UsePredictionReturn {
   // 取得最新經濟數據
   const latestEconomicData = useMemo(() => getLatestEconomicData(), []);
 
-  // 判斷是否正在使用 scenarioData 的覆蓋值
+  // 判斷是否正在使用成長率覆蓋（＝manual 模式下才有）。
   const isUsingScenarioOverrides = useMemo(() => {
-    return !!(
-      scenarioData &&
-      (assumptions.priceGrowthRateOverride !== undefined ||
-        assumptions.rentGrowthRateOverride !== undefined)
+    return (
+      assumptions.priceGrowthRateOverride !== undefined ||
+      assumptions.rentGrowthRateOverride !== undefined
     );
-  }, [scenarioData, assumptions.priceGrowthRateOverride, assumptions.rentGrowthRateOverride]);
+  }, [assumptions.priceGrowthRateOverride, assumptions.rentGrowthRateOverride]);
 
-  // 當 scenarioData 變更時，同步更新假設中的成長率覆蓋
+  // 依 growthContext mode 設定 override（design §2 wiring A）：
+  //   - manual：把使用者手調 price/rent 設為 override → 圖表與卡片一致。
+  //   - macro ：清掉 override → 圖表直接以 macro 假設跑 what-if 模型。
+  // 取代舊的「無條件、always-on」注入（移除無聲短路 macro slider 的 bug）。
+  const growthMode = growthContext?.mode;
+  const manualPrice = growthContext?.manual.priceGrowthRate;
+  const manualRent = growthContext?.manual.rentGrowthRate;
   useEffect(() => {
-    if (scenarioData) {
+    if (!growthContext) return;
+    if (growthContext.mode === 'manual') {
       setAssumptions(prev => ({
         ...prev,
-        priceGrowthRateOverride: scenarioData.priceGrowthRate,
-        rentGrowthRateOverride: scenarioData.rentGrowthRate,
+        priceGrowthRateOverride: growthContext.manual.priceGrowthRate,
+        rentGrowthRateOverride: growthContext.manual.rentGrowthRate,
       }));
+    } else {
+      // macro：移除 override，讓模型係數真正運算
+      setAssumptions(prev => {
+        if (
+          prev.priceGrowthRateOverride === undefined &&
+          prev.rentGrowthRateOverride === undefined
+        ) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next.priceGrowthRateOverride;
+        delete next.rentGrowthRateOverride;
+        return next;
+      });
     }
-  }, [scenarioData?.priceGrowthRate, scenarioData?.rentGrowthRate]);
+    // 僅在 mode / 手調值變動時重設 override（具名、非 always-on）。
+  }, [growthMode, manualPrice, manualRent, growthContext]);
 
   // 執行預測計算
   const calculatePrediction = useCallback(() => {

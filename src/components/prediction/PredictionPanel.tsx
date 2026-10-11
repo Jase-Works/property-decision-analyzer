@@ -9,6 +9,7 @@ import { PredictionChart } from './PredictionChart';
 import { MacroAssumptionsEditor } from './MacroAssumptionsEditor';
 import { PredictionDisclaimer } from './PredictionDisclaimer';
 import { usePrediction } from '../../hooks/usePrediction';
+import type { GrowthContext } from '../../hooks/usePrediction';
 import type { MarketData, ScenarioData } from '../../types';
 import type { PredictionHorizon } from '../../types/prediction';
 
@@ -23,6 +24,11 @@ interface PredictionPanelProps {
   scenarioData?: ScenarioData;
   /** 使用者輸入的預期月租金（元） */
   expectedMonthlyRent?: number;
+  /**
+   * 成長率情境（SSOT；design §2 wiring A）。由 App 解析後下傳，使圖表與卡片
+   * 用同一組規則：manual → override 一致；macro → 跑 what-if 模型。
+   */
+  growthContext?: GrowthContext;
 }
 
 export function PredictionPanel({
@@ -33,6 +39,7 @@ export function PredictionPanel({
   propertyArea,
   scenarioData,
   expectedMonthlyRent,
+  growthContext,
 }: PredictionPanelProps) {
   // 從市場資料取得房價
   const currentPricePerPing = marketData?.averagePrice || 0;
@@ -75,6 +82,7 @@ export function PredictionPanel({
     currentMonthlyRent,
     propertyArea: propertyArea || 30, // 預設 30 坪
     scenarioData,
+    growthContext,
   });
 
   // 展開狀態
