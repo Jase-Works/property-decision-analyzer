@@ -13,7 +13,12 @@ import { HOUSE_USE_TYPES, HOUSE_TYPE_PROFILES } from '../../utils/houseType';
 interface PropertyFormProps {
   data: PropertyData;
   onChange: (data: PropertyData) => void;
-  /** 房屋使用類型（D3；對應 FUNRAISE main_use）。驅動型別化流動性/價格與貸款方案適用性。 */
+  /**
+   * 房屋使用類型（D3；對應 FUNRAISE main_use）。
+   * CONCERN-1：此選擇真正驅動「型別化流動性折價」——以該 main_use 的全城各區成交件數排名，
+   * 連動至預估售價 / 期末財富（經流動性折價）與貸款方案適用性。型別化件數不足或 MCP 不可得時，
+   * 誠實回退為「不分類型件數估算」（readout 會標示），不會虛構精確數字。
+   */
   houseType: HouseUseType;
   onHouseTypeChange: (t: HouseUseType) => void;
 }
@@ -250,7 +255,8 @@ export function PropertyForm({ data, onChange, houseType, onHouseTypeChange }: P
           />
         </div>
 
-        {/* 房屋使用類型（D3；main_use）。驅動型別化流動性/價格與貸款方案適用性（連動至分析結果）。 */}
+        {/* 房屋使用類型（D3；main_use）。CONCERN-1：連動型別化流動性折價 → 預估售價/期末財富，
+            與貸款方案適用性；型別化件數不足時誠實回退不分類型估算（流動性 readout 會標示）。 */}
         <div className="md:col-span-2">
           <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="house-use-type">
             房屋使用類型
@@ -271,6 +277,10 @@ export function PropertyForm({ data, onChange, houseType, onHouseTypeChange }: P
           </select>
           <p className="text-xs text-gray-500 mt-1" data-testid="house-type-definition">
             {HOUSE_TYPE_PROFILES[houseType].definition}
+          </p>
+          <p className="text-xs text-gray-400 mt-0.5" data-testid="house-type-sublabel">
+            此類型連動「型別化流動性折價」（依該類型全城各區成交件數排名），影響預估售價／期末財富與貸款方案適用性；
+            型別化件數不足時誠實回退為不分類型件數估算（流動性區塊會標示）。
           </p>
           {HOUSE_TYPE_PROFILES[houseType].isBeta && (
             <p className="text-xs text-amber-600 mt-0.5" data-testid="house-type-beta">

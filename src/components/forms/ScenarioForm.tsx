@@ -44,6 +44,8 @@ interface ScenarioFormProps {
   // D1 HOLD 閒置現金慣例（V1 名目 / V2 再投資）；live-update HOLD 期末財富。
   idleCashConvention?: IdleCashConvention;
   onIdleCashConventionChange?: (c: IdleCashConvention) => void;
+  /** CONCERN-1：型別化流動性解析進行中（供 readout 顯示「解析中」，不 block；可選）。 */
+  liquidityLoading?: boolean;
 }
 
 /** 預估售價來源 → 中文 caption。 */
@@ -74,6 +76,7 @@ export function ScenarioForm({
   macroAssumptions,
   idleCashConvention = 'nominal',
   onIdleCashConventionChange,
+  liquidityLoading = false,
 }: ScenarioFormProps) {
   const handleChange = (field: keyof ScenarioData, value: number) => {
     onChange({ ...data, [field]: value });
@@ -396,15 +399,19 @@ export function ScenarioForm({
               </p>
             </div>
 
-            {/* 解析結果 readout */}
+            {/* 解析結果 readout（CONCERN-1：testid 供 e2e/元件層讀取；折價由房屋類型驅動的
+                型別化件數得出，型別化不可得時回退不分類型件數並顯示誠實 basis 標籤）。 */}
             <div className="mt-3 pt-3 border-t border-amber-200 text-xs text-gray-700 space-y-0.5">
               <p>
                 成交件數：
                 {resolvedLiquidity.transactionCount !== null
                   ? `${resolvedLiquidity.transactionCount} 件（民國 ${resolvedLiquidity.transactionYear} 年）`
                   : '資料不足'}
+                {liquidityLoading && (
+                  <span className="ml-1 text-gray-400">（解析中…）</span>
+                )}
               </p>
-              <p>
+              <p data-testid="liquidity-percentile">
                 流動性百分位：
                 {resolvedLiquidity.score !== null
                   ? `${(resolvedLiquidity.score * 100).toFixed(0)}%（同市 ${resolvedLiquidity.cityDistrictN} 區排名）`
@@ -412,10 +419,16 @@ export function ScenarioForm({
               </p>
               <p>
                 實際折價：
-                <span className="font-medium">
+                <span className="font-medium" data-testid="liquidity-discount">
                   {resolvedLiquidity.discountPct.toFixed(1)}%
                 </span>
               </p>
+              {/* 型別化回退誠實標示（AC-006.6）：型別化件數不足時，件數改以不分類型全城估算。 */}
+              {resolvedLiquidity.basisLabel && (
+                <p className="text-amber-700" data-testid="liquidity-basis">
+                  ⚠️ {resolvedLiquidity.basisLabel}
+                </p>
+              )}
             </div>
 
             <p className="mt-2 text-[11px] text-amber-700">

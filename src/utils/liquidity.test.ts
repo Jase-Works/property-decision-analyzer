@@ -377,4 +377,43 @@ describe('resolveLiquidityByType — 型別化件數 + 誠實回退（design §4
     expect(r.score).toBeNull()
     expect(r.discountPct).toBe(0)
   })
+
+  // CONCERN-1 characterization（guard）：不同 main_use 回傳不同 per-district 件數時，
+  // resolveLiquidityByType 必然算出「不同」的 score/discountPct。這條 pins App 連線
+  // （useMarketData.resolveTypedLiquidity → App effectiveLiquidity）所依賴的行為：
+  // 房屋類型真的驅動型別化流動性。resolveLiquidityByType 已實作，故此為 characterization，
+  // 非 RED（見 plan 步驟 1）。
+  it('CONCERN-1：同一選定區，不同 main_use → 不同件數 → 不同 score/discountPct（連動保證）', async () => {
+    const selected = '信義區'
+    // 住家用：信義區在同城為「最高件數」→ score 1 → 折價 0%。
+    const residentialCounts = { 大同區: 100, 中正區: 300, [selected]: 900 }
+    // 商業用：信義區在同城為「最低件數」→ score 0 → 折價 = maxDiscountPct。
+    const commercialCounts = { 大同區: 500, 中正區: 700, [selected]: 100 }
+
+    const fetchByType = vi.fn(
+      async (_c: string, _city: string, _y: number, mainUse: string) =>
+        mainUse === '住家用' ? residentialCounts : commercialCounts,
+    )
+    const fetchCityWide = vi.fn()
+
+    const residential = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', selected, 114, '住家用', fetchByType, fetchCityWide,
+    )
+    const commercial = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', selected, 114, '商業用', fetchByType, fetchCityWide,
+    )
+
+    // 兩者皆走型別化路徑（無回退）。
+    expect(residential.countsBasis).toBe('byType')
+    expect(commercial.countsBasis).toBe('byType')
+    // 件數不同 → 百分位不同 → 折價嚴格不同（這就是「房屋類型連動流動性」的核心保證）。
+    expect(residential.score).not.toBe(commercial.score)
+    expect(residential.discountPct).not.toBeCloseTo(commercial.discountPct, 6)
+    // 具體方向：住家用 score 1 → 0% 折價；商業用 score 0 → max 折價。
+    expect(residential.discountPct).toBeCloseTo(0, 10)
+    expect(commercial.discountPct).toBeCloseTo(settings.maxDiscountPct, 10)
+    // 皆為有限數值，無 NaN/Infinity。
+    expect(Number.isFinite(residential.discountFactor)).toBe(true)
+    expect(Number.isFinite(commercial.discountFactor)).toBe(true)
+  })
 })

@@ -110,7 +110,11 @@ function App() {
     marketData, 
     isLoading: marketDataLoading, 
     error: marketDataError, 
-    fetchData: fetchMarketData 
+    fetchData: fetchMarketData,
+    // CONCERN-1：型別化流動性（async；由房屋類型驅動）+ 回退靜態快取（design §4.3）。
+    typedLiquidity,
+    liquidityLoading,
+    resolveTypedLiquidity,
   } = useMarketData();
 
   // 當市場資料變更時，自動更新情境假設的預設值（僅在使用者未手動修改時）
@@ -155,10 +159,45 @@ function App() {
     [liquiditySettings, propertyData.city, propertyData.district]
   );
 
+  // CONCERN-1 連線（design §4.3；D-B/D-C）：以選定房屋類型解析型別化流動性。
+  // 以 effect 觸發 async resolveTypedLiquidity，key 於 (city, district, houseType,
+  // mcpConfigId, liquiditySettings)——改變房屋類型即重新解析該 main_use 的 per-district
+  // 件數，讓流動性真正連動（AC-004.2/006.5）。city/district 任一空 → hook 清為 null。
+  useEffect(() => {
+    if (propertyData.city && propertyData.district) {
+      resolveTypedLiquidity(
+        liquiditySettings,
+        propertyData.city,
+        propertyData.district,
+        CACHE_TRANSACTION_YEAR,
+        houseType,
+        mcpConfigId,
+      );
+    }
+  }, [
+    propertyData.city,
+    propertyData.district,
+    houseType,
+    mcpConfigId,
+    liquiditySettings,
+    resolveTypedLiquidity,
+  ]);
+
+  // Precedence（D-C）：型別化結果可用（有 score，或至少有 city-wide 件數可排名）時為權威來源；
+  // 否則回退靜態快取 resolveLiquidity（整合前行為，liquidity-OFF baseline 永不劣化）。
+  // readout 與 handleCalculate 的引擎 thread 讀「同一個」effectiveLiquidity → card = readout。
+  const effectiveLiquidity = useMemo<LiquidityResolved>(
+    () =>
+      typedLiquidity && (typedLiquidity.score !== null || typedLiquidity.cityDistrictN > 0)
+        ? typedLiquidity
+        : resolvedLiquidity,
+    [typedLiquidity, resolvedLiquidity]
+  );
+
   // 市場面板用的資料：附上流動性百分位（只讀顯示，不影響引擎計算）。
   const marketDataWithLiquidity = useMemo(
-    () => (marketData ? { ...marketData, liquidityScore: resolvedLiquidity.score } : marketData),
-    [marketData, resolvedLiquidity.score]
+    () => (marketData ? { ...marketData, liquidityScore: effectiveLiquidity.score } : marketData),
+    [marketData, effectiveLiquidity.score]
   );
 
   // 預估售價來源（供表單 caption 顯示 user / 區域均價推估 / 成長率公式推估）。
@@ -183,16 +222,11 @@ function App() {
       return;
     }
 
-    // 解析流動性折價一次（design §3）：以靜態快取的全城件數排名出 LiquidityResolved，
-    // 再 thread 進同一個 scenario，讓 sell-now / hold / break-even / 圖表共用同一折價值。
-    // 資料不足時 resolveLiquidity 會回傳 score null、折價 0%（graceful，＝整合前行為）。
-    const liquidity: LiquidityResolved = resolveLiquidity(
-      liquiditySettings,
-      propertyData.city,
-      propertyData.district,
-      liquidityCache,
-      CACHE_TRANSACTION_YEAR
-    );
+    // CONCERN-1（design §3/§4.3）：使用已解析的 effectiveLiquidity（型別化優先、否則靜態快取），
+    // 與 readout 讀同一物件 → card = readout = chart = break-even 共用同一折價值。handleCalculate
+    // 保持同步：只消費「已就緒」的 effectiveLiquidity，不在事件處理器內 await（避免 stale closure）。
+    // 型別化不可得時 effectiveLiquidity 退回靜態快取 resolveLiquidity（graceful，＝整合前行為）。
+    const liquidity: LiquidityResolved = effectiveLiquidity;
 
     // 成長率 SSOT（design §1.2 / §1.3）：由 growthMode 決定卡片實際採用的
     // price/rent 成長率。manual → 逐字沿用手調值（＝既有基準）；macro → 由手調
@@ -252,7 +286,7 @@ function App() {
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, liquiditySettings, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, idleCashConvention]);
+  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, idleCashConvention]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -352,7 +386,8 @@ function App() {
               marketData={marketData}
               liquiditySettings={liquiditySettings}
               onLiquidityChange={setLiquiditySettings}
-              resolvedLiquidity={resolvedLiquidity}
+              resolvedLiquidity={effectiveLiquidity}
+              liquidityLoading={liquidityLoading}
               userExpectedSellingPrice={userExpectedSellingPrice}
               onUserPriceChange={setUserExpectedSellingPrice}
               resolvedPriceSource={resolvedPriceSource}
@@ -387,7 +422,7 @@ function App() {
               error={marketDataError}
               onRefresh={handleRefreshMarketData}
               transactionYear={CACHE_TRANSACTION_YEAR}
-              cityDistrictN={resolvedLiquidity.cityDistrictN}
+              cityDistrictN={effectiveLiquidity.cityDistrictN}
             />
           </div>
         </div>
