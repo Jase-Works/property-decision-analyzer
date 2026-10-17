@@ -70,6 +70,12 @@ export interface LoanOverrides {
   ltvPct?: number;             // 覆寫貸款成數（%）
   ratePct?: number;            // 覆寫方案利率（%）
   cap?: number;                // 覆寫額度上限（萬元；Infinity → 無上限）
+  /**
+   * 鑑價比例（%）。預設視為 100（鑑價=成交價）。USER ASSUMPTION，非抓取值（design §5.2）。
+   * <100 時貸款可貸基準 = min(成交價×比例/100, 成交價) × LTV（鑑價 floor 在 LTV 前）。
+   * 語意域閉區間 [0,100]（0 = 全額自付、不貸款；FR-A1/FR-A7）。
+   */
+  appraisalRatioPct?: number;
 }
 
 /**
@@ -86,6 +92,19 @@ export interface ResolvedLoan {
   initialInvestment: number;
   appliedProgram: LoanProgram;
   applicabilityReverted: boolean;
+  /**
+   * 鑑價比例（%，解析後；未提供/NaN → 100）。供 breakdown 顯示與 anti-drift（design §5.2）。
+   * 下列 4 個欄位為 REQUIRED telemetry：`resolveLoan` 是 src/ 內 ResolvedLoan 的
+   * 唯一建構點（NIT-2），任何未來建構路徑都必須經過 resolveLoan 並由此提供這些欄位，
+   * 以 `tsc` 0-error 為守衛。
+   */
+  appraisalRatioPct: number;
+  /** 鑑價值（萬元）= purchasePrice × appraisalRatioPct/100。 */
+  appraisalValue: number;
+  /** 實際乘 LTV 的可貸基準 loanBase = min(appraisalValue, purchasePrice)（萬元）。 */
+  loanBase: number;
+  /** 鑑價 floor 是否實際綁定（appraisalRatioPct<100 且 appraisalValue<purchasePrice）。 */
+  appraisalBinding: boolean;
 }
 
 /** 房產基本資料 */
@@ -121,6 +140,13 @@ export interface FinancialData {
   // 租金收入
   expectedMonthlyRent: number;       // 預期月租金（元）
   vacancyRate: number;               // 預估空置率（%，例如 5）
+
+  /**
+   * 其他購屋雜費（萬元；仲介費/代書費/契稅等）。預設 0（design §7.2）。
+   * DISPLAY-ONLY 沉沒成本：僅用於呈現「自備款 = 頭期款 + 雜費」，
+   * 不進前瞻 end-wealth / initialInvestment / 建議 / 年化 / 損益兩平（design §7.1/FR-B4）。
+   */
+  otherPurchaseCostsWan?: number;
 }
 
 // ===========================================

@@ -1030,7 +1030,20 @@ export function calculateAnalysis(
   // 期末財富 / 房屋類型 / 貸款方案 FormulaLines（design §5）：engine-sourced，於此附加到
   // 兩卡 breakdown。數字一律以本函數自身 local（sellEW/holdEW、resolvedLoan 等）透過
   // f()/fp() 內插 → 與計算同源、不漂移；ResultsPanel 純 render（不做算術）。
-  appendEndWealthAndMetaLines(sellNow, holdAndRent, sellEW, holdEW, scenario, N);
+  // HIGH-1 + Part B：傳入 purchasePrice（鑑價基準公式內插 min(鑑價, 成交價)）、
+  // initialInvestment（頭期款 = sellNow.initialInvestment，NOT holdEW.initialInvestment；NIT-1）、
+  // otherCosts（其他購屋雜費，display-only）。
+  appendEndWealthAndMetaLines(
+    sellNow,
+    holdAndRent,
+    sellEW,
+    holdEW,
+    scenario,
+    N,
+    property.purchasePrice,
+    sellNow.initialInvestment,
+    financial.otherPurchaseCostsWan ?? 0,
+  );
 
   return {
     sellNow,
@@ -1059,6 +1072,9 @@ function appendEndWealthAndMetaLines(
   holdEW: EndWealthResult,
   scenario: ScenarioData,
   years: number,
+  purchasePrice: number, // HIGH-1：成交價，供鑑價基準公式內插 min(鑑價, 成交價)
+  initialInvestment: number, // 頭期款（= sellNow.initialInvestment；NIT-1），供自備款公式
+  otherCosts: number, // 其他購屋雜費（= financial.otherPurchaseCostsWan ?? 0），display-only
 ): void {
   const alt = scenario.alternativeInvestmentReturn;
   const convention: IdleCashConvention = scenario.idleCashConvention ?? 'nominal';
@@ -1179,6 +1195,36 @@ function appendEndWealthAndMetaLines(
         note: '超過方案額度上限部分以一般貸款補足，利率為本金加權',
       });
     }
+  }
+
+  // --- 鑑價基準行（Part A；design §5.5）：engine-sourced，anti-drift。 ---
+  // 僅 appraisalBinding===true（ratio<100 且鑑價<成交價）時 push（§9 單一規則）；
+  // 預設 ratio=100 → 不 push → DOM 不回歸（AC-2）。成交價由顯式參數 purchasePrice 內插。
+  const resolvedForAppraisal = scenario.resolvedLoan;
+  if (resolvedForAppraisal?.appraisalBinding === true) {
+    metaLines.push({
+      id: 'financial.appraisalBasis',
+      label: '鑑價基準',
+      value: resolvedForAppraisal.loanBase,
+      unit: '萬',
+      formula: `鑑價比例 ${resolvedForAppraisal.appraisalRatioPct}% → 鑑價 ${f(resolvedForAppraisal.appraisalValue)}；可貸基準 = min(鑑價 ${f(resolvedForAppraisal.appraisalValue)}, 成交價 ${f(purchasePrice)}) = ${f(resolvedForAppraisal.loanBase)}`,
+      note: '鑑價＜成交價：銀行以兩者取低核貸，頭期款較「成交價估算」更高（鑑價比例為使用者假設，非抓取值）',
+    });
+  }
+
+  // --- 自備款行（Part B；design §7.3）：display-only 沉沒成本，engine-sourced（anti-drift）。 ---
+  // 僅 otherCosts>0 時 push（§9 單一規則）；預設 0 → 不 push → DOM 不回歸（AC-2）。
+  // 不被任何 end-wealth / 建議 / 年化 / 損益兩平讀取（FR-B4）。
+  const selfPay = initialInvestment + otherCosts;
+  if (otherCosts > 0) {
+    metaLines.push({
+      id: 'financial.selfPay',
+      label: '自備款（購屋當時總現金投入）',
+      value: selfPay,
+      unit: '萬',
+      formula: `頭期款 ${f(initialInvestment)} + 其他購屋雜費 ${f(otherCosts)} = ${f(selfPay)}`,
+      note: '購屋雜費屬已發生成本(沉沒成本)，不影響「現在賣 vs 續抱」的前瞻比較',
+    });
   }
 
   // 冪等附加（以 id 去重）。

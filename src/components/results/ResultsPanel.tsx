@@ -137,6 +137,9 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
   const houseTypeLine = lineOf(sellNow.breakdown, 'property.houseType');
   const loanProgramLine = lineOf(sellNow.breakdown, 'financial.loanProgram');
   const loanBlendLine = lineOf(sellNow.breakdown, 'financial.loanBlend');
+  // Part A/B（design §5.5/§7.3）：鑑價基準 / 自備款行（僅偏離預設時引擎才 push；anti-drift，純 render）。
+  const appraisalBasisLine = lineOf(sellNow.breakdown, 'financial.appraisalBasis');
+  const selfPayLine = lineOf(sellNow.breakdown, 'financial.selfPay');
 
   return (
     <div className="space-y-6">
@@ -166,7 +169,7 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
 
       {/* 房屋類型 / 貸款方案 / 混合貸款（design §5；engine-sourced，純 render，anti-drift）。
           僅在 App 有 thread 房屋類型/貸款方案時出現（breakdown 無該行則不 render）。 */}
-      {(houseTypeLine || loanProgramLine || loanBlendLine) && (
+      {(houseTypeLine || loanProgramLine || loanBlendLine || appraisalBasisLine || selfPayLine) && (
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 space-y-2 text-sm">
           {houseTypeLine && (
             <div data-testid="line-houseType" className="flex items-start justify-between gap-3">
@@ -192,6 +195,28 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
                 {loanBlendLine.formula}
                 {loanBlendLine.note && (
                   <span className="block text-[11px] text-gray-400 mt-0.5">※ {loanBlendLine.note}</span>
+                )}
+              </span>
+            </div>
+          )}
+          {appraisalBasisLine && (
+            <div data-testid="line-appraisalBasis" className="flex items-start justify-between gap-3">
+              <span className="text-gray-600 shrink-0">{appraisalBasisLine.label}</span>
+              <span className="text-gray-800 text-right">
+                {appraisalBasisLine.formula}
+                {appraisalBasisLine.note && (
+                  <span className="block text-[11px] text-amber-600 mt-0.5">※ {appraisalBasisLine.note}</span>
+                )}
+              </span>
+            </div>
+          )}
+          {selfPayLine && (
+            <div data-testid="line-selfPay" className="flex items-start justify-between gap-3">
+              <span className="text-gray-600 shrink-0">{selfPayLine.label}</span>
+              <span className="text-gray-800 text-right">
+                {selfPayLine.formula}
+                {selfPayLine.note && (
+                  <span className="block text-[11px] text-gray-400 mt-0.5">※ {selfPayLine.note}</span>
                 )}
               </span>
             </div>

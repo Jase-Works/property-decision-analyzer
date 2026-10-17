@@ -30,6 +30,9 @@ interface FinancialFormProps {
   onLoanOverridesChange: (o: LoanOverrides) => void;
   loanInputMode: 'program' | 'manual';
   onLoanInputModeChange: (m: 'program' | 'manual') => void;
+  // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100。僅 program 模式生效/顯示。
+  appraisalRatioPct: number;
+  onAppraisalRatioChange: (pct: number) => void;
 }
 
 /** 4 種貸款方案的下拉順序（single source of truth = LOAN_PROGRAM_PROFILES keys）。 */
@@ -84,6 +87,8 @@ export function FinancialForm({
   onLoanOverridesChange,
   loanInputMode,
   onLoanInputModeChange,
+  appraisalRatioPct,
+  onAppraisalRatioChange,
 }: FinancialFormProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [defaultsApplied, setDefaultsApplied] = useState(false);
@@ -93,7 +98,13 @@ export function FinancialForm({
   const houseTypeProfile = HOUSE_TYPE_PROFILES[houseType];
   const selectedProfile = LOAN_PROGRAM_PROFILES[loanProgram];
   const purchasePrice = propertyData?.purchasePrice ?? 0;
-  const resolved = resolveLoan(purchasePrice, loanProgram, loanOverrides, houseTypeProfile);
+  // 併入鑑價比例（Part A）使 readout 與 handleCalculate 用同一 overrides → readout == 分析結果。
+  const resolved = resolveLoan(
+    purchasePrice,
+    loanProgram,
+    { ...loanOverrides, appraisalRatioPct },
+    houseTypeProfile,
+  );
   // 有效（顯示用）LTV/利率/額度上限：覆寫優先，否則採用方案（回退後為一般貸款）預設。
   const effLtv = loanOverrides.ltvPct ?? selectedProfile.defaultLtvPct;
   const effRate = loanOverrides.ratePct ?? selectedProfile.defaultRatePct;
@@ -257,6 +268,40 @@ export function FinancialForm({
             </div>
             )}
 
+            {/* 鑑價比例（Part A；design §5.4/§8）：USER ASSUMPTION。僅 program 模式顯示（§6/NIT-3）。
+                <100 時貸款可貸基準 = min(鑑價, 成交價) × LTV → 頭期款升高 → 連動兩路徑期末財富。 */}
+            {loanInputMode === 'program' && (
+              <div className="mt-3">
+                {/* L1 誠實標籤 + L2 使用者假設 caption（逐字；design §8） */}
+                <div
+                  className="mb-2 p-2 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-800"
+                  data-testid="loan-appraisal-note"
+                >
+                  貸款金額以成交價估算；實務上銀行多以鑑價（常低於成交價）與成交價取低者核貸，實際頭期款可能更高。可調整下方鑑價比例反映此情況。
+                  <span className="block text-gray-500 mt-1">
+                    鑑價比例為<strong>使用者假設</strong>（非抓取值）；100% = 鑑價等於成交價
+                  </span>
+                </div>
+                <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="loan-appraisal-input">
+                  鑑價比例（%，100 = 鑑價=成交價）
+                </label>
+                <input
+                  id="loan-appraisal-input"
+                  type="number"
+                  data-testid="loan-appraisal-input"
+                  value={appraisalRatioPct}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    onAppraisalRatioChange(Number.isFinite(v) ? v : 100);
+                  }}
+                  min="1"
+                  max="100"
+                  step="1"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+            )}
+
             {/* resolveLoan readout：實際採用方案 + 推算貸款額 + 頭期款（與分析結果同源）。 */}
             {loanInputMode === 'program' && purchasePrice > 0 && (
               <p className="text-xs text-emerald-800 mt-2" data-testid="loan-resolved-readout">
@@ -349,6 +394,26 @@ export function FinancialForm({
               </p>
             </div>
           )}
+
+          {/* 其他購屋雜費（Part B；design §7.4）：仲介費/代書費/契稅等。預設 0。
+              DISPLAY-ONLY 沉沒成本——僅用於呈現「自備款 = 頭期款 + 雜費」，不進前瞻比較。 */}
+          <div className="mt-4">
+            <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="other-purchase-costs-input">
+              其他購屋雜費（萬元）
+              <span className="ml-1 text-xs font-normal text-gray-400">（仲介費/代書費/契稅等；沉沒成本，僅供顯示自備款）</span>
+            </label>
+            <input
+              id="other-purchase-costs-input"
+              type="number"
+              data-testid="other-purchase-costs-input"
+              value={data.otherPurchaseCostsWan || ''}
+              onChange={(e) => handleChange('otherPurchaseCostsWan', parseFloat(e.target.value) || 0)}
+              placeholder="例如：50（0 = 不計）"
+              min="0"
+              step="1"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            />
+          </div>
         </div>
 
         {/* 持有成本區塊（精簡版） */}

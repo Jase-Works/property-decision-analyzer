@@ -21,7 +21,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, cleanup, within, fireEvent } from '@testing-library/react'
 import { ResultsPanel } from './ResultsPanel'
-import { calculateAnalysis } from '../../utils/calculator'
+import { calculateAnalysis, formatMoneyBreakdown } from '../../utils/calculator'
 import { HOUSE_TYPE_PROFILES } from '../../utils/houseType'
 import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram'
 import type { PropertyData, FinancialData, ScenarioData, LiquidityResolved } from '../../types'
@@ -530,5 +530,170 @@ describe('FEAT-004 — 期末總財富 headline + 次要 CAGR + 房屋類型/貸
     const el = screen.getByTestId('line-loanBlend')
     expect(el).toBeTruthy()
     expect(el.textContent ?? '').toMatch(/加權|混合|補足/)
+  })
+})
+
+// =================================================================
+// Part A（鑑價基準）+ Part B（自備款/雜費）— design §12.2（T-A6..T-D1）
+// =================================================================
+describe('鑑價基準（Part A）+ 自備款/雜費（Part B）— design §12.2', () => {
+  /**
+   * 以 App 相同路徑建構 analysis：resolveLoan(鑑價比例) → financial.loanAmount +
+   * scenario.resolvedLoan，確保 calculateAnalysis 走的是 App.handleCalculate 的實際 thread。
+   */
+  function analysisWith(opts: {
+    appraisalRatioPct?: number
+    otherPurchaseCostsWan?: number
+    program?: import('../../types').LoanProgram
+    houseTypeProfile?: import('../../types').HouseTypeProfile
+  }) {
+    const program = opts.program ?? '一般貸款'
+    const resolved = resolveLoan(
+      baseProperty.purchasePrice,
+      program,
+      { appraisalRatioPct: opts.appraisalRatioPct ?? 100 },
+      opts.houseTypeProfile,
+    )
+    const financial: FinancialData = {
+      ...baseFinancial,
+      loanAmount: resolved.loanAmount,
+      loanInterestRate: resolved.blendedRate,
+      otherPurchaseCostsWan: opts.otherPurchaseCostsWan ?? 0,
+    }
+    const scenario: ScenarioData = {
+      ...baseScenario,
+      userExpectedSellingPrice: 2300, // 讓兩路徑數字明顯、方向可判
+      houseTypeProfile: opts.houseTypeProfile,
+      loanProfile: LOAN_PROGRAM_PROFILES[program],
+      resolvedLoan: resolved,
+      loanOverrides: { appraisalRatioPct: opts.appraisalRatioPct ?? 100 },
+    }
+    return calculateAnalysis(baseProperty, financial, scenario, null)
+  }
+
+  // --- T-A6：鑑價比例<100 驅動兩路徑 end-wealth（AC-A3） ---
+  it('T-A6 ratio 100→80：SELL 與 HOLD 兩路徑 endWealth/totalReturn 皆改變、方向正確（頭期款↑→初始投入↑）', () => {
+    const r100 = analysisWith({ appraisalRatioPct: 100 })
+    const r80 = analysisWith({ appraisalRatioPct: 80 })
+
+    // 頭期款（initialInvestment = 成交價 − 貸款）上升
+    expect(r80.sellNow.initialInvestment).toBeGreaterThan(r100.sellNow.initialInvestment)
+    // 兩路徑期末財富都「動」
+    expect(r80.sellEndWealth.endWealth).not.toBeCloseTo(r100.sellEndWealth.endWealth, 2)
+    expect(r80.holdEndWealth.endWealth).not.toBeCloseTo(r100.holdEndWealth.endWealth, 2)
+    // totalReturn 也連動
+    expect(r80.sellNow.totalReturn).not.toBeCloseTo(r100.sellNow.totalReturn, 2)
+    expect(r80.holdAndRent.totalReturn).not.toBeCloseTo(r100.holdAndRent.totalReturn, 2)
+  })
+
+  // --- T-A7：預設 ratio=100 + otherCosts=0 → oracle 不變 + 兩新行 ABSENT（AC-1/AC-2） ---
+  it('T-A7 預設狀態：oracle 不變，且 line-appraisalBasis / line-selfPay 皆 ABSENT', () => {
+    // 對齊 C1 fixture#1（marketData=null、無使用者售價、預設）→ 既有 oracle
+    const result = calculateAnalysis(
+      baseProperty,
+      { ...baseFinancial, otherPurchaseCostsWan: 0 },
+      {
+        ...baseScenario,
+        resolvedLoan: resolveLoan(baseProperty.purchasePrice, '一般貸款', {
+          appraisalRatioPct: 100,
+        }),
+        loanProfile: LOAN_PROGRAM_PROFILES['一般貸款'],
+        loanOverrides: { appraisalRatioPct: 100 },
+      },
+      null,
+    )
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    // oracle（與 C1 fixture#1 相同數字）不變
+    expect(screen.getByTestId('sellnow-total').textContent).toContain('-0.9')
+    expect(screen.getByTestId('hold-total').textContent).toContain('266.4')
+    // 兩條新行預設不 push → DOM ABSENT
+    expect(screen.queryByTestId('line-appraisalBasis')).toBeNull()
+    expect(screen.queryByTestId('line-selfPay')).toBeNull()
+  })
+
+  // --- T-A8：typed-liquidity × Part A 煙霧（NIT-2） ---
+  it('T-A8 typed-liquidity + ratio=80：兩路徑 endWealth 有限、建議可產出', () => {
+    const typedLiquidity: LiquidityResolved = {
+      score: 0.3,
+      discountPct: 7,
+      discountFactor: 0.93,
+      transactionCount: 42,
+      cityDistrictN: 12,
+      transactionYear: 113,
+      applied: true,
+      countsBasis: 'byType',
+      basisLabel: '以住家用件數估算',
+    }
+    const resolved = resolveLoan(
+      baseProperty.purchasePrice,
+      '一般貸款',
+      { appraisalRatioPct: 80 },
+      HOUSE_TYPE_PROFILES['住家用'],
+    )
+    const result = calculateAnalysis(
+      baseProperty,
+      { ...baseFinancial, loanAmount: resolved.loanAmount, loanInterestRate: resolved.blendedRate },
+      {
+        ...baseScenario,
+        liquidity: typedLiquidity,
+        houseTypeProfile: HOUSE_TYPE_PROFILES['住家用'],
+        loanProfile: LOAN_PROGRAM_PROFILES['一般貸款'],
+        resolvedLoan: resolved,
+        loanOverrides: { appraisalRatioPct: 80 },
+      },
+      null,
+    )
+    expect(Number.isFinite(result.sellEndWealth.endWealth)).toBe(true)
+    expect(Number.isFinite(result.holdEndWealth.endWealth)).toBe(true)
+    expect(['sell', 'hold', 'neutral']).toContain(result.recommendation)
+  })
+
+  // --- T-B1：自備款 = 頭期款 + 雜費（AC-B1） ---
+  it('T-B1 otherCosts=50：financial.selfPay line.value == 頭期款 + 50、公式字串正確', () => {
+    const result = analysisWith({ otherPurchaseCostsWan: 50 })
+    const line = result.sellNow.breakdown.lines.find((l) => l.id === 'financial.selfPay')
+    expect(line).toBeTruthy()
+    const dp = result.sellNow.initialInvestment
+    expect(line!.value).toBeCloseTo(dp + 50, 6) // NIT-1：= sellNow.initialInvestment + otherCosts
+    expect(line!.formula).toContain('頭期款')
+    expect(line!.formula).toContain('其他購屋雜費')
+    // 末數字 = f(value)
+    expect(line!.formula.trim().endsWith(formatMoneyBreakdown(line!.value))).toBe(true)
+  })
+
+  // --- T-B2：display-only 不變量（AC-B2） ---
+  it('T-B2 otherCosts 0→50：endWealth/totalReturn/年化/建議/損益兩平/initialInvestment 嚴格不變', () => {
+    const r0 = analysisWith({ otherPurchaseCostsWan: 0 })
+    const r50 = analysisWith({ otherPurchaseCostsWan: 50 })
+    expect(r50.sellEndWealth.endWealth).toBe(r0.sellEndWealth.endWealth)
+    expect(r50.holdEndWealth.endWealth).toBe(r0.holdEndWealth.endWealth)
+    expect(r50.sellNow.totalReturn).toBe(r0.sellNow.totalReturn)
+    expect(r50.holdAndRent.totalReturn).toBe(r0.holdAndRent.totalReturn)
+    expect(r50.sellNow.annualizedReturn).toBe(r0.sellNow.annualizedReturn)
+    expect(r50.holdAndRent.annualizedReturn).toBe(r0.holdAndRent.annualizedReturn)
+    expect(r50.recommendation).toBe(r0.recommendation)
+    expect(r50.breakEvenYears).toBe(r0.breakEvenYears)
+    expect(r50.sellNow.initialInvestment).toBe(r0.sellNow.initialInvestment)
+  })
+
+  // --- T-B3：L3 沉沒成本標籤逐字（AC-B3） ---
+  it('T-B3 financial.selfPay note == L3 逐字', () => {
+    const result = analysisWith({ otherPurchaseCostsWan: 50 })
+    const line = result.sellNow.breakdown.lines.find((l) => l.id === 'financial.selfPay')
+    expect(line!.note).toBe('購屋雜費屬已發生成本(沉沒成本)，不影響「現在賣 vs 續抱」的前瞻比較')
+  })
+
+  // --- T-D1：anti-drift 新行（AC-D1）——在會 push 兩新行的狀態下 ---
+  it('T-D1 anti-drift：appraisalBasis / selfPay 公式末數字 == formatMoneyBreakdown(line.value)', () => {
+    const result = analysisWith({ appraisalRatioPct: 80, otherPurchaseCostsWan: 50 })
+    for (const id of ['financial.appraisalBasis', 'financial.selfPay']) {
+      const line = result.sellNow.breakdown.lines.find((l) => l.id === id)
+      expect(line, `line ${id} 應存在`).toBeTruthy()
+      // 解析 formula 的最後一個數字（含千分位/小數/負號）
+      const nums = line!.formula.match(/-?[\d,]+(\.\d+)?/g)
+      expect(nums).not.toBeNull()
+      const last = nums![nums!.length - 1].replace(/,/g, '')
+      expect(parseFloat(last)).toBeCloseTo(parseFloat(formatMoneyBreakdown(line!.value).replace(/,/g, '')), 6)
+    }
   })
 })

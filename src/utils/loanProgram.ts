@@ -116,7 +116,22 @@ export function resolveLoan(
   const cap = overrides?.cap ?? effective.loanCapWan
 
   const price = Math.max(0, purchasePrice)
-  const baseLoanable = (price * ltvPct) / 100
+
+  // 鑑價比例（USER ASSUMPTION；design §5.3）。未提供→100（等同鑑價=成交價 → 完全重現現況）。
+  // 守衛（FR-A7 / NFR-2），語意域閉區間 [0,100]：
+  //   - undefined / NaN / 非有限 → 100（no-op，回安全現況）
+  //   - 其餘 → clamp 到 [0,100]（負值/≤0 → 0 → 借 0、頭期款=成交價；>100 → 100）
+  // 兩類無效值刻意不對稱（NaN→100 vs 負→0），見 FR-A7。
+  const rawRatio = overrides?.appraisalRatioPct
+  const appraisalRatioPct =
+    rawRatio === undefined || !Number.isFinite(rawRatio)
+      ? 100
+      : Math.min(100, Math.max(0, rawRatio))
+  const appraisalValue = (price * appraisalRatioPct) / 100
+  const loanBase = Math.min(appraisalValue, price) // 鑑價 floor 在 LTV 之前
+  const appraisalBinding = appraisalRatioPct < 100 && appraisalValue < price
+
+  const baseLoanable = (loanBase * ltvPct) / 100
 
   let loanAmount: number
   let blendedRate: number
@@ -129,8 +144,9 @@ export function resolveLoan(
     // 超出額度上限 → 超出部分以「一般貸款」LTV/利率補足（混合貸款）
     const capPart = cap // 以方案利率
     const excessWanted = baseLoanable - cap
-    // 一般貸款可補足的上限（以一般 LTV 計、扣掉已貸的 cap 部分）
-    const generalLoanable = (price * general.defaultLtvPct) / 100 - cap
+    // 一般貸款可補足的上限（以一般 LTV 計、扣掉已貸的 cap 部分）。
+    // 以 loanBase（非 price）為底，使鑑價 floor 一致套用於補足段（design §5.3）。
+    const generalLoanable = (loanBase * general.defaultLtvPct) / 100 - cap
     const excessPart = Math.max(0, Math.min(excessWanted, generalLoanable))
     loanAmount = capPart + excessPart
     // 本金加權利率（供月供/利息計算）
@@ -148,5 +164,9 @@ export function resolveLoan(
     initialInvestment,
     appliedProgram,
     applicabilityReverted,
+    appraisalRatioPct,
+    appraisalValue,
+    loanBase,
+    appraisalBinding,
   }
 }

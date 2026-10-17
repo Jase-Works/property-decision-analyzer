@@ -324,3 +324,116 @@ describe('LOAN-PROGRAM — applicability revert（design §4.6 AC-005.7）', () 
     expect(ewReverted.holdEW.endWealth).toBeCloseTo(ewDirect.holdEW.endWealth, 6)
   })
 })
+
+// ===========================================
+// Part A — 鑑價基準誠實化（design §5 / §12.1 T-A1..T-A5）
+// ===========================================
+
+describe('LOAN-PROGRAM — 鑑價比例 floor（Part A；design §5/§12.1）', () => {
+  // --- T-A1：引擎層嚴格 no-op（to-the-cent 權威證明；AC-0 / MEDIUM-2） ---
+  it('T-A1 exact no-op：appraisalRatioPct=100 ≡ 未傳（嚴格相等 toBe）', () => {
+    const a = resolveLoan(1500, '一般貸款', {})
+    const b = resolveLoan(1500, '一般貸款', { appraisalRatioPct: 100 })
+    expect(b.loanAmount).toBe(a.loanAmount) // 嚴格，非 toBeCloseTo
+    expect(b.initialInvestment).toBe(a.initialInvestment)
+    expect(b.blendedRate).toBe(a.blendedRate)
+  })
+
+  it('T-A1 exact no-op（blend 路徑）：新青安高價觸發混合貸款時仍嚴格 no-op', () => {
+    // 新青安 LTV80 / cap1000；高價 1600 → baseLoanable 1280 > cap → blend 路徑
+    const a = resolveLoan(1600, '新青安', {})
+    const b = resolveLoan(1600, '新青安', { appraisalRatioPct: 100 })
+    expect(b.loanAmount).toBe(a.loanAmount)
+    expect(b.initialInvestment).toBe(a.initialInvestment)
+    expect(b.blendedRate).toBe(a.blendedRate)
+  })
+
+  // --- T-A2：floor 生效（AC-A2） ---
+  it('T-A2 floor：appraisalRatioPct=80、一般貸款 LTV70 → loanBase=price×0.8、loanAmount=loanBase×0.7、頭期款上升', () => {
+    const r100 = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: 100 })
+    const r80 = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: 80 })
+    const expectedBase = PURCHASE_PRICE * 0.8
+    expect(r80.loanBase).toBeCloseTo(expectedBase, 6)
+    expect(r80.appraisalValue).toBeCloseTo(expectedBase, 6)
+    expect(r80.loanAmount).toBeCloseTo(expectedBase * 0.7, 6)
+    expect(r80.appraisalBinding).toBe(true)
+    expect(r80.appraisalRatioPct).toBe(80)
+    // 頭期款 = price − loanAmount 上升（因 loanAmount 下降）
+    expect(r80.initialInvestment).toBeGreaterThan(r100.initialInvestment)
+    expect(r80.initialInvestment).toBeCloseTo(PURCHASE_PRICE - r80.loanAmount, 6)
+  })
+
+  // --- T-A3：cap/blend 仍套用於 floor 後基準（AC-A2） ---
+  it('T-A3 cap/blend：新青安 cap1000 + 高價 + ratio<100 → cap 綁定於 floored baseLoanable、general 補足用 loanBase', () => {
+    const price = 1600
+    const ratio = 90
+    const r = resolveLoan(price, '新青安', { appraisalRatioPct: ratio })
+    const loanBase = Math.min((price * ratio) / 100, price) // 1440
+    const baseLoanable = (loanBase * 80) / 100 // 1152 > cap1000 → blend
+    expect(r.appraisalBinding).toBe(true)
+    expect(r.loanBase).toBeCloseTo(loanBase, 6)
+    expect(baseLoanable).toBeGreaterThan(1000) // 確認此 fixture 真的觸發 cap
+    // general 補足以 loanBase（非 price）：excessCapByGeneral = loanBase×70% − cap
+    const general = LOAN_PROGRAM_PROFILES['一般貸款']
+    const cap = 1000
+    const excessWanted = baseLoanable - cap
+    const excessCapByGeneral = (loanBase * general.defaultLtvPct) / 100 - cap
+    const excess = Math.max(0, Math.min(excessWanted, excessCapByGeneral))
+    const expectedLoan = cap + excess
+    expect(r.loanAmount).toBeCloseTo(expectedLoan, 6)
+  })
+
+  // --- T-A4：適用性回退不受鑑價影響，floor 套在回退後一般貸款基準上 ---
+  it('T-A4 revert：selfUseOnly 方案 + 非自用類型 + ratio<100 → 仍回退，floor 套在一般貸款基準', () => {
+    const commercial = HOUSE_TYPE_PROFILES['商業用']
+    const r = resolveLoan(PURCHASE_PRICE, '新青安', { appraisalRatioPct: 80 }, commercial)
+    expect(r.applicabilityReverted).toBe(true)
+    expect(r.appliedProgram).toBe('一般貸款')
+    // 回退後一般貸款 LTV70；floor 80% → loanBase = price×0.8
+    const loanBase = PURCHASE_PRICE * 0.8
+    expect(r.loanBase).toBeCloseTo(loanBase, 6)
+    expect(r.loanAmount).toBeCloseTo(loanBase * 0.7, 6)
+    expect(r.appraisalBinding).toBe(true)
+  })
+
+  // --- T-A5：守衛（明確值映射；AC-A4） ---
+  it('T-A5 guard：NaN / undefined → 視為 100（嚴格等於未傳）', () => {
+    const base = resolveLoan(PURCHASE_PRICE, '一般貸款', {})
+    const nan = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: NaN })
+    const undef = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: undefined })
+    for (const r of [nan, undef]) {
+      expect(r.loanAmount).toBe(base.loanAmount)
+      expect(r.initialInvestment).toBe(base.initialInvestment)
+      expect(r.blendedRate).toBe(base.blendedRate)
+      expect(r.appraisalRatioPct).toBe(100)
+      expect(r.appraisalBinding).toBe(false)
+    }
+  })
+
+  it('T-A5 guard：≤0（含負）→ clamp 0 → 借 0、頭期款嚴格等於成交價、利率有限', () => {
+    for (const ratio of [-5, 0]) {
+      const r = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: ratio })
+      expect(r.loanAmount).toBe(0)
+      expect(r.initialInvestment).toBe(PURCHASE_PRICE) // 嚴格等於
+      expect(Number.isFinite(r.blendedRate)).toBe(true)
+      expect(r.appraisalRatioPct).toBe(0)
+    }
+  })
+
+  it('T-A5 guard：極小比例 0.0001 → 無 NaN/Infinity、loanAmount≥0、頭期款≤成交價', () => {
+    const r = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: 0.0001 })
+    expect(Number.isFinite(r.loanAmount)).toBe(true)
+    expect(Number.isFinite(r.initialInvestment)).toBe(true)
+    expect(Number.isFinite(r.blendedRate)).toBe(true)
+    expect(r.loanAmount).toBeGreaterThanOrEqual(0)
+    expect(r.initialInvestment).toBeLessThanOrEqual(PURCHASE_PRICE)
+  })
+
+  it('T-A5 guard：>100 → clamp 100（等同 no-op）', () => {
+    const base = resolveLoan(PURCHASE_PRICE, '一般貸款', {})
+    const over = resolveLoan(PURCHASE_PRICE, '一般貸款', { appraisalRatioPct: 150 })
+    expect(over.loanAmount).toBe(base.loanAmount)
+    expect(over.appraisalRatioPct).toBe(100)
+    expect(over.appraisalBinding).toBe(false)
+  })
+})

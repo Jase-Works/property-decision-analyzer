@@ -96,6 +96,8 @@ function App() {
   const [loanProgram, setLoanProgram] = useState<LoanProgram>('一般貸款');
   const [loanOverrides, setLoanOverrides] = useState<LoanOverrides>({});
   const [loanInputMode, setLoanInputMode] = useState<'program' | 'manual'>('program');
+  // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100 = 鑑價=成交價，完全重現現況。
+  const [appraisalRatioPct, setAppraisalRatioPct] = useState<number>(100);
   const [idleCashConvention, setIdleCashConvention] = useState<IdleCashConvention>('nominal');
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [showMcpConfig, setShowMcpConfig] = useState(false);
@@ -242,10 +244,13 @@ function App() {
     // 非自用類型）→ 回退一般貸款參數並標示。houseTypeProfile 供適用性判定與 breakdown 顯示。
     const houseTypeProfile = HOUSE_TYPE_PROFILES[houseType];
     const loanProfile = LOAN_PROGRAM_PROFILES[loanProgram];
+    // Part A（design §5.4）：鑑價比例併入 overrides，使 resolveLoan 的 loanBase =
+    // min(鑑價, 成交價) × LTV，連動 loanAmount → 頭期款 → 兩路徑期末財富。
+    const effectiveOverrides: LoanOverrides = { ...loanOverrides, appraisalRatioPct };
     const resolvedLoan = resolveLoan(
       propertyData.purchasePrice,
       loanProgram,
-      loanOverrides,
+      effectiveOverrides,
       houseTypeProfile,
     );
 
@@ -276,7 +281,8 @@ function App() {
       houseTypeProfile,
       loanProfile,
       resolvedLoan,
-      loanOverrides,
+      // 以 effectiveOverrides（含鑑價比例）作為 breakdown 的 LTV/利率/cap 顯示來源，與實際一致。
+      loanOverrides: effectiveOverrides,
     };
 
     const analysisResult = calculateAnalysis(
@@ -286,7 +292,7 @@ function App() {
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, idleCashConvention]);
+  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, idleCashConvention, appraisalRatioPct]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -378,6 +384,8 @@ function App() {
               onLoanOverridesChange={setLoanOverrides}
               loanInputMode={loanInputMode}
               onLoanInputModeChange={setLoanInputMode}
+              appraisalRatioPct={appraisalRatioPct}
+              onAppraisalRatioChange={setAppraisalRatioPct}
             />
 
             <ScenarioForm
