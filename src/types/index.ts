@@ -65,6 +65,27 @@ export interface LoanProgramProfile {
   note: string;                // UI 誠實標籤
 }
 
+/**
+ * 貸款輸入模式（design §3）。三種：
+ *   - 'program'（依方案 LTV 推算，DEFAULT）：由 LTV/利率/額度上限推得 loanAmount。
+ *   - 'manual'（自訂貸款金額）：使用者直接輸入 loanAmount。
+ *   - 'downPayment'（頭期款）：使用者輸入頭期款，loan = 買價 − 頭期款（cap 於銀行上限）。
+ */
+export type LoanInputMode = 'program' | 'manual' | 'downPayment';
+
+/**
+ * 頭期款模式解析結果（design §4.1）。純由 resolveDownPaymentLoan 建構（NFR-5）。
+ * 餵引擎的 loanAmount 已 cap 於 bankMax（= resolveLoan(...).loanAmount）、clamp ≥ 0。
+ */
+export interface DownPaymentResolved {
+  loanAmount: number;      // 餵引擎的實際貸款額（已 cap 於 bankMax、clamp ≥ 0；萬元）
+  downPayment: number;     // 實際採用的頭期款（= purchasePrice − loanAmount；cap 後可能 > 使用者輸入）
+  bankMax: number;         // 銀行最多可貸（= resolveLoan(...).loanAmount，鑑價/成數/cap/回退後）
+  wantLoan: number;        // 使用者想貸（= max(0, purchasePrice − 使用者輸入頭期款)）
+  capped: boolean;         // wantLoan 是否超過 bankMax 而被 cap（→ 觸發提示）
+  minDownPayment: number;  // 若 capped：至少需準備的頭期款 Y = max(0, purchasePrice − bankMax)
+}
+
 /** resolveLoan 的可選覆寫（三參數皆可編輯；design §4.6）。 */
 export interface LoanOverrides {
   ltvPct?: number;             // 覆寫貸款成數（%）
@@ -210,6 +231,11 @@ export interface ScenarioData {
   resolvedLoan?: ResolvedLoan;
   /** resolveLoan 使用的有效覆寫（可選，供 breakdown 顯示實際 LTV/利率/cap）。 */
   loanOverrides?: LoanOverrides;
+  /**
+   * 頭期款模式解析結果（design §4.1；可選，僅 loanInputMode==='downPayment' 時設定）。
+   * 供 breakdown 的 financial.downPaymentCap 提示行顯示；不被任何算術讀取。
+   */
+  downPaymentResolved?: DownPaymentResolved;
 }
 
 // ===========================================

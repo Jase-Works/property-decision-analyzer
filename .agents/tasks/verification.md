@@ -1,63 +1,93 @@
-# Verification — 貸款基準誠實化（Part A 鑑價比例）+ 自備款/購屋雜費（Part B）
+# Verification — 頭期款（down-payment）第三輸入模式
 
-Branch `end-wealth-redesign`，commit on top of HEAD `4d67e9b`。
-Source of truth：`loan-basis-selfpay-design.md`（design-review APPROVED）+ `loan-basis-selfpay-plan.md`。
-Stack：React 19 + TS + Vite；unit/component `vitest run`；build `tsc -b && vite build`；lint `oxlint`；E2E Playwright（real chromium，webServer on :5173）。
+**Date:** 2026-10-18
+**Branch:** end-wealth-redesign (base a900f8b)
+**Worktree:** `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign`
+**Iteration:** first iteration (no `code-review.json` present → implemented from plan via RED→GREEN TDD)
 
-## 1. Gate 結果（本 worktree，實際執行）
+---
 
-| Gate | 命令 | 結果 |
-|---|---|---|
-| Build / Type | `npm run build`（`tsc -b && vite build`） | ✅ 0 TS errors（`tsc -b` exit 0；`vite build` ✓ built） |
-| Unit/Component | `npm test`（`vitest run`） | ✅ **258 passed**（9 files）— baseline 242 + 新增 16 |
-| Lint | `npx oxlint`（changed files） | ✅ **無 NEW 警告**（baseline 同檔 4 warnings = 變更後 4 warnings，皆為既有 useEffect/deps-array，非本次新增程式碼） |
-| E2E | `npx playwright test`（real chromium） | ✅ **34 passed**（4 files）— baseline 27 + 新增 7 |
+## 1. Verification commands & results (final run)
 
-Raw tail 輸出見 `.agents/tasks/loan-basis-selfpay-verify.log`。
+| Check | Command | Result |
+|-------|---------|--------|
+| Build (incl. typecheck `tsc -b && vite build`) | `npm run build` | **PASS — 0 TS errors**, vite build OK (2494 modules). Chunk-size warning informational only. |
+| Unit/component tests | `npm test` (`vitest run`) | **PASS — 278 passed / 278** (11 files). Baseline 258 preserved + 20 new T-DP* tests. 0 failed. |
+| Lint | `npm run lint` (`oxlint`) | **PASS — exit 0; 15 warnings, 0 errors.** = baseline floor (15/0). No NEW warnings in changed files (App.tsx / FinancialForm.tsx warnings are pre-existing set-state-in-effect / exhaustive-deps on the smart-defaults effect). |
+| E2E | `npx playwright test` | **PASS — 36 passed / 36** (real chromium). Baseline 34 preserved + 2 new (down-payment-mode). |
 
-### Lint NEW-warning 判定（方法）
-以 `git stash push -u` 取回 baseline（HEAD 工作樹），對同一組 changed 檔跑 `oxlint`：baseline = 4 warnings；stash pop 還原後 = 4 warnings（App.tsx:139/311、FinancialForm.tsx:129/131，全部落在既有 smart-defaults `useEffect`，與本次新增的 JSX/型別/engine 程式碼無關）。→ **0 new warning in changed files**。
+### Counts vs baseline (`baseline.md`)
 
-## 2. 測試計數明細
+| Suite | Baseline | After feature | Delta |
+|-------|----------|---------------|-------|
+| Unit | 258 | 278 | +20 (new T-DP*; existing numbers unchanged → strict default-mode preservation) |
+| E2E | 34 | 36 | +2 (T-DP12/T-DP13) |
+| TS errors | 0 | 0 | 0 |
+| Lint warnings / errors | 15 / 0 | 15 / 0 | 0 / 0 |
 
-- 新增 unit（`src/utils/loanProgram.test.ts`，Part A 引擎）：T-A1（exact no-op，含 blend 路徑再跑）、T-A2（floor）、T-A3（cap/blend 套用 loanBase）、T-A4（revert + floor）、T-A5（守衛三案：NaN/undefined→100、≤0→0 且頭期款嚴格=成交價、極小值、>100→100）= 9 個 `it`。
-- 新增 component（`src/components/results/ResultsPanel.correctness.test.tsx`，Part A/B/anti-drift）：T-A6（兩路徑 end-wealth 連動）、T-A7（預設 oracle 不變 + 兩新行 ABSENT）、T-A8（typed-liquidity 煙霧）、T-B1（自備款=頭期款+雜費）、T-B2（display-only 嚴格不變量）、T-B3（L3 逐字）、T-D1（anti-drift 末數字）= 7 個 `it`。
-- 新增 E2E（`e2e/loan-basis-selfpay.spec.ts`，real chromium）：E-A1（no-op + 兩新行 ABSENT）、E-A2（ratio<100 effect/連通）、E-A3（guard）、E-A4（L1+使用者假設）、E-A5（manual 隱藏 input+note）、E-B1（自備款顯示+L3）、E-B2（display-only）= 7 個 test。
+Counts only rose; no pre-existing unit/e2e number changed → NFR-1 (to-the-cent default/manual preservation) holds.
 
-## 3. Acceptance Criteria 覆蓋
+---
 
-| AC | 覆蓋 |
-|---|---|
-| AC-0（引擎層 exact no-op，`toBe`） | T-A1（含 blend 路徑） |
-| AC-1（顯示層 oracle 不變） | T-A7（sellnow-total `-0.9`、hold-total `266.4`，對齊 C1 fixture#1）；既有 C1/C2/C4/C5 全綠 |
-| AC-2（DOM 不回歸 + 兩新行 ABSENT） | T-A7 `queryByTestId(...)===null`；E-A1 `toHaveCount(0)`；全 242 baseline unit + 27 baseline e2e 續過 |
-| AC-A1（ratio=100 ≡ 未傳） | T-A1 |
-| AC-A2（floor + cap/blend/revert 套用） | T-A2、T-A3、T-A4、E-A2 |
-| AC-A3（兩路徑 end-wealth 連動） | T-A6、E-A2 |
-| AC-A4（守衛明確值映射） | T-A5（三 `it`）、E-A3 |
-| AC-A5（L1 逐字 + 使用者假設） | E-A4 |
-| AC-A6（manual 隱藏 input） | E-A5 |
-| AC-B1（自備款=頭期款+雜費，公式） | T-B1、E-B1 |
-| AC-B2（display-only 嚴格不變） | T-B2（`toBe`）、E-B2 |
-| AC-B3（L3 逐字） | T-B3、E-B1 |
-| AC-D1（anti-drift 新行末數字=f(value)） | T-D1 |
+## 2. TDD evidence (RED → GREEN per step)
 
-## 4. 既有測試處置
+| Step | Layer | RED evidence (observed failure) | GREEN result |
+|------|-------|---------------------------------|--------------|
+| 1 | types | n/a (types only) | `npm run build` 0 errors |
+| 2 | unit `loanProgram.test.ts` | `TypeError: resolveDownPaymentLoan is not a function` — 8 new T-DP1..T-DP8 failed; 28 existing passed | After adding pure `resolveDownPaymentLoan`: **36 passed**. (Float note: `downPayment`/`minDownPayment` are `price − loanAmount` / `price − max`; IEEE754 tail `396.29999…` → asserted with `toBeCloseTo(396.3, 6)` matching the file's existing convention for subtraction-derived values; `loanAmount`/`wantLoan` exact via `toBe`.) |
+| 3 | component `App.downpayment.test.tsx` | `Unable to find … loan-mode-downpayment` — 2 tests failed (T-DP11 mode-switch, T-DP8b App linkage) | After App.tsx 3-way wiring + FinancialForm UI: **2 passed** |
+| 4 | component `FinancialForm.downpayment.test.tsx` | driven by step-3 RED (selector/block absent) | **4 passed** (T-DP9a select / T-DP9b readout w/ LIVE resolveLoan bankMax 924.7 / T-DP9c notice X+Y + unrounded invariant / T-DP9d notice hidden) |
+| 5 | unit `calculator.test.ts` | `expect(line).toBeDefined()` failed — `financial.downPaymentCap` absent when capped | After push in `appendEndWealthAndMetaLines` (only when `downPaymentResolved.capped`): **3 passed** (present+anti-drift when capped; absent when !capped; absent when undefined) |
+| 6 | component `ResultsPanel.correctness.test.tsx` | `Unable to find … line-downPaymentCap` — T-DP10a failed | After ResultsPanel render row + guard: **T-DP10a/b passed** |
+| 7 | integration | n/a (GREEN check) | 4 component/App files run together: **40 passed** |
+| 8 | e2e `down-payment-mode.spec.ts` | (source from steps 3–6 already present) | **T-DP12 + T-DP13 passed** (chromium) |
+| 9 | full-suite gate | — | build 0 TS / unit 278 / e2e 36 / lint 15w·0e |
 
-未修改任何既有測試的斷言。所有 242 baseline unit + 27 baseline e2e 以「預設 ratio=100 / otherCosts=0」路徑續過（§9 單一 push 規則 → 兩新行預設不 push → DOM 與數值皆不回歸）。**無需任何 OLD-behavior 測試更新**（符合 plan 預期）。
+RED outputs were observed live in-session before each GREEN (per `.kiro` testing policy §2.1).
 
-## 5. 實作落點（檔案）
+---
 
-- `src/types/index.ts`：`LoanOverrides += appraisalRatioPct?`；`ResolvedLoan += appraisalRatioPct/appraisalValue/loanBase/appraisalBinding`（4 REQUIRED telemetry，NIT-2 註記 resolveLoan 為唯一建構點）；`FinancialData += otherPurchaseCostsWan?`（display-only doc comment）。
-- `src/utils/loanProgram.ts`：`resolveLoan` 加鑑價 floor（`loanBase=min(appraisalValue,price)` 於 LTV 前；守衛 NaN/undefined→100、clamp [0,100]）；general 補足段改用 `loanBase`；回傳補 4 欄。
-- `src/utils/calculator.ts`：`appendEndWealthAndMetaLines` 新增 3 顯式參數（`purchasePrice`/`initialInvestment`/`otherCosts`）；`calculateAnalysis` 呼叫點傳入 `property.purchasePrice`、`sellNow.initialInvestment`、`financial.otherPurchaseCostsWan ?? 0`；`appraisalBinding===true` 時 push `financial.appraisalBasis`、`otherCosts>0` 時 push `financial.selfPay`（engine-sourced、anti-drift）。
-- `src/App.tsx`：`appraisalRatioPct` state（預設 100）；`effectiveOverrides` 併入 `resolveLoan` + 作為 `scenarioWithParams.loanOverrides`；deps array 加 `appraisalRatioPct`；傳 props 給 FinancialForm。
-- `src/components/forms/FinancialForm.tsx`：props 擴充；readout 以 `{...loanOverrides, appraisalRatioPct}` 呼叫 resolveLoan；program 模式鑑價比例 input（testid `loan-appraisal-input`）+ L1/L2 標籤（testid `loan-appraisal-note`）；其他購屋雜費 input（testid `other-purchase-costs-input`，走 `handleChange`→`financialForEngine`）。
-- `src/components/results/ResultsPanel.tsx`：`lineOf(sellNow.breakdown, 'financial.appraisalBasis'|'financial.selfPay')` 純 render，testid `line-appraisalBasis`/`line-selfPay`（gated on line 存在）。
+## 3. AC → Test traceability
 
-## 6. 約束遵循
+| AC | Test (file :: name) | Status |
+|----|---------------------|--------|
+| AC-1 strict default regression | loanProgram.test.ts :: T-DP1 (`resolveLoan(...).loanAmount` `toBe(924.7)`) + full existing suite unchanged | PASS |
+| AC-2 cap path (LIVE resolveLoan) | loanProgram.test.ts :: T-DP2 | PASS |
+| AC-3 at/below max | loanProgram.test.ts :: T-DP3 | PASS |
+| AC-4 ≥ 買價 → loan 0 | loanProgram.test.ts :: T-DP4 | PASS |
+| AC-5 0/neg/NaN, bankMax ≤ price | loanProgram.test.ts :: T-DP5 | PASS |
+| AC-5b bankMax > price (load-bearing `min`) | loanProgram.test.ts :: T-DP5b (`resolveDownPaymentLoan(1000,0,1200) → 1000`) | PASS |
+| AC-6 bankMax 0 | loanProgram.test.ts :: T-DP6 | PASS |
+| AC-7 鑑價 interaction (LIVE) | loanProgram.test.ts :: T-DP7 | PASS |
+| AC-8 both end-wealths move | loanProgram.test.ts :: T-DP8 + App.downpayment.test.tsx :: T-DP8b | PASS |
+| AC-9 form select/input/readout/notice | FinancialForm.downpayment.test.tsx :: T-DP9a–d | PASS |
+| AC-10 default-mode DOM absent | ResultsPanel.correctness.test.tsx :: T-DP10b + e2e T-DP13 | PASS |
+| FR-8 mode-switch no stale NaN | App.downpayment.test.tsx :: T-DP11 | PASS |
+| FR-9 engine-sourced cap line (anti-drift) | calculator.test.ts :: DOWN-PAYMENT cap-line block | PASS |
+| e2e full flow | down-payment-mode.spec.ts :: T-DP12 | PASS |
+| e2e default regression | down-payment-mode.spec.ts :: T-DP13 | PASS |
 
-- 未修改 `.kiro/steering/governance/**`、`.env`、`.env.local`、secrets。
-- 未 merge / push / 刪除 worktree。
-- MCP 於 unit/component 保持 mocked（未呼叫 live FUNRAISE）；E2E 使用 App fallback 市場路徑（Math.random 決定性化），僅斷言 DOM 契約與相對 movement，不依賴 MCP 絕對值。
-- 無超出「display-only 費用處理」的前瞻 sell-vs-hold 行為改動（T-B2/E-B2 嚴格證明費用不改 end-wealth/建議/年化/損益兩平/initialInvestment）。
+---
+
+## 4. Design-fidelity notes
+
+- **Ceiling reuse (§2 / NFR-3):** `resolveDownPaymentLoan` takes `bankMax` as a param and never re-derives it; `bankMax = resolveLoan(...).loanAmount`. T-DP2/T-DP3/T-DP7 (unit) and T-DP9b/c (component, form's own LIVE `resolveLoan`) exercise the live ceiling end-to-end — a faked ceiling cannot pass.
+- **No engine-math change:** the only engine-side addition is a conditional `financial.downPaymentCap` breakdown line pushed **only** when `downPaymentResolved?.capped === true`; `undefined` in program/manual mode → DOM/number preservation. `resolveLoan` and all `calculate*`/end-wealth functions untouched.
+- **Honest labeling (§8):** 個人信用 is NOT modeled; notice + cap-line note state the program/LTV/鑑價 ceiling is the proxy max and that actual approval depends on credit/income/bank policy. No fabricated credit model.
+- **Rate (§4.3):** downPayment mode always feeds `resolvedLoan.blendedRate` (capped and non-capped), avoiding a second rate authority.
+- **Load-bearing `min` (§4.4 / AC-5b):** `loanAmount = min(wantLoan, bankMax)` kept (NOT simplified to `max`), guarding against `bankMax > price` (LTV override > 100).
+- **Rounding display-only (MEDIUM-2):** engine consumes unrounded helper outputs; `.toFixed`/`f()` are presentation; T-DP9c asserts the unrounded invariant `minDownPayment === price − bankMax`.
+
+---
+
+## 5. Files changed
+
+- `src/types/index.ts` — add `LoanInputMode`, `DownPaymentResolved`, optional `ScenarioData.downPaymentResolved`.
+- `src/utils/loanProgram.ts` — add pure `resolveDownPaymentLoan` (no change to `resolveLoan`).
+- `src/App.tsx` — `downPaymentWan` state, widened `loanInputMode`, 3-way `financialForEngine`, thread `downPaymentResolved`, deps, new props.
+- `src/components/forms/FinancialForm.tsx` — 3rd selector, 頭期款 block (input/readout/notice), widened 鑑價 gate to program|downPayment, shared 貸款金額/利率 disabled+derived in downPayment.
+- `src/utils/calculator.ts` — push `financial.downPaymentCap` line iff capped (anti-drift; no arithmetic change).
+- `src/components/results/ResultsPanel.tsx` — render `line-downPaymentCap`.
+- Tests: `loanProgram.test.ts` (+8), `App.downpayment.test.tsx` (new, +2), `FinancialForm.downpayment.test.tsx` (new, +4), `calculator.test.ts` (+3), `ResultsPanel.correctness.test.tsx` (+2), `e2e/down-payment-mode.spec.ts` (new, +2).
+
+New testids: `loan-mode-downpayment`, `loan-downpayment-input`, `loan-downpayment-readout`, `loan-downpayment-notice`, `line-downPaymentCap`.

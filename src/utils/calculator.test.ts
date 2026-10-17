@@ -22,6 +22,7 @@ import {
   sellEndWealth,
   holdEndWealth,
   decideRecommendation,
+  formatMoneyBreakdown,
   NEUTRAL_BAND_WAN,
 } from './calculator'
 import { resolveGrowthRates, getScenarioAssumptions } from './predictor'
@@ -33,6 +34,7 @@ import type {
   ScenarioData,
   MarketData,
   LiquidityResolved,
+  DownPaymentResolved,
 } from '../types'
 
 // ===========================================
@@ -1840,5 +1842,61 @@ describe('FEAT-004 — 期末財富/房屋類型/貸款方案 FormulaLines（des
     expect(line).toBeDefined()
     // 回退後顯示實際採用方案「一般貸款」
     expect(line.formula).toContain('一般貸款')
+  })
+})
+
+// ===========================================
+// DOWN-PAYMENT CAP line（design §7.3）：capped 時 push financial.downPaymentCap；否則 ABSENT。
+// ===========================================
+describe('DOWN-PAYMENT — financial.downPaymentCap breakdown line（design §7.3 anti-drift）', () => {
+  const capped: DownPaymentResolved = {
+    loanAmount: 924.7,
+    downPayment: 396.3,
+    bankMax: 924.7,
+    wantLoan: 1121,
+    capped: true,
+    minDownPayment: 396.3,
+  }
+
+  function analyzeWithDp(dp: DownPaymentResolved | undefined) {
+    const financial: FinancialData = {
+      ...design2Financial,
+      loanAmount: dp ? dp.loanAmount : design2Financial.loanAmount,
+    }
+    const scenario: ScenarioData = {
+      ...design2Scenario,
+      downPaymentResolved: dp,
+    }
+    return calculateAnalysis(design2Property, financial, scenario, null)
+  }
+
+  it('capped=true → financial.downPaymentCap 行存在，value == minDownPayment、末尾數字 == f(value)', () => {
+    const res = analyzeWithDp(capped)
+    const line = res.sellNow.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap')
+    expect(line).toBeDefined()
+    expect(line!.value).toBe(396.3)
+    expect(line!.unit).toBe('萬')
+    // anti-drift：formula 末尾數字 == f(value)（= f(minDownPayment)）。
+    expect(lastNumF004(line!.formula)).toBeCloseTo(f1F004(line!.value), 6)
+    expect(line!.formula).toContain(`= ${formatMoneyBreakdown(396.3)}`)
+    // 兩卡皆附相同 meta 行。
+    expect(
+      res.holdAndRent.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap'),
+    ).toBeDefined()
+  })
+
+  it('capped=false → financial.downPaymentCap 行 ABSENT（預設保留）', () => {
+    const notCapped: DownPaymentResolved = { ...capped, capped: false }
+    const res = analyzeWithDp(notCapped)
+    expect(
+      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap'),
+    ).toBeUndefined()
+  })
+
+  it('downPaymentResolved=undefined（program/manual 模式）→ 行 ABSENT（DOM 不回歸）', () => {
+    const res = analyzeWithDp(undefined)
+    expect(
+      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap'),
+    ).toBeUndefined()
   })
 })

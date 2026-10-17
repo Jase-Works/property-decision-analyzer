@@ -1,74 +1,65 @@
-# Design Review — 貸款基準誠實化（鑑價比例）＋ 自備款/購屋雜費完整化
+# Design Review — 頭期款 (down-payment) 第三輸入模式
 
-- **Design under review**: `.agents/tasks/loan-basis-selfpay-design.md`
-- **Reviewer**: fresh design-review subagent (no prior-authoring context)
-- **Method**: read design in full, then verified every load-bearing claim against actual source in the `end-wealth-redesign` worktree (`src/utils/loanProgram.ts`, `src/utils/calculator.ts`, `src/App.tsx`, `src/components/forms/FinancialForm.tsx`, `src/components/results/ResultsPanel.tsx`, `src/types/index.ts`, `src/components/results/ResultsPanel.correctness.test.tsx`).
-- **Context**: This is a second-round design. It embeds a §15 loop-back claiming a prior review's 1 HIGH / 3 MEDIUM / 3 NIT are all RESOLVED. I re-verified those resolutions independently against source rather than trusting the §15 table.
-
-## Verdict
-
-**APPROVED** — 0 HIGH, 0 MEDIUM. Two NITs below do not block. The Part B fee-treatment decision (display-only sunk cost) is EXPLICIT and SOUND, and its rationale is documented and source-grounded. The no-regression surface and a to-the-cent (engine-layer exact) regression test are accounted for in the test plan.
+- **Reviewed doc**: `.agents/tasks/design.md` (REVISION pass; design self-reports addressing 1 HIGH + 2 MEDIUM + 2 NIT)
+- **Worktree**: `property-decision-analyzer/.worktrees/end-wealth-redesign`
+- **Reviewer stance**: fresh read, no prior context; every claim about existing source independently verified against the actual files.
+- **Verdict**: APPROVED (0 HIGH, 0 MEDIUM; NITs only)
 
 ---
 
-## Verified Assumptions (checked against source, found correct)
+## Verified Assumptions (read the source, confirmed true)
 
-1. **`resolveLoan` is the single `loanAmount` producer**, signature `(purchasePrice, program, overrides?, houseTypeProfile?)`, with `const price = Math.max(0, purchasePrice)` then `baseLoanable = (price * ltvPct)/100`. The design's §5.3 insertion point (floor between `price` clamp and `baseLoanable`) is accurate. (`loanProgram.ts` L96-L109.)
-2. **Blend top-up uses `(price * general.defaultLtvPct)/100 - cap`** today; the design's §5.3 change to `loanBase` is the correct, necessary edit (otherwise the top-up segment silently reverts to purchase price and breaks the floor). (`loanProgram.ts` L124.)
-3. **`initialInvestment = price - loanAmount`** inside `resolveLoan` and **`property.purchasePrice - financial.loanAmount`** inside both `calculateSellNow` (L358) and `calculateHoldAndRent` (L608). The "change `loanBase` once → 頭期款 → both end-wealth paths connect automatically" claim is correct: the engine arithmetic consumes `financial.loanAmount` and needs no edit.
-4. **`appendEndWealthAndMetaLines` current signature** is exactly `(sellNow, holdAndRent, sellEW, holdEW, scenario, years)` — no `property`/`purchasePrice`/standalone `price` in scope; `scenario.resolvedLoan` (local `resolved`) carries no purchase price. HIGH-1 is a real defect in the prior draft, and the fix (add explicit `purchasePrice, initialInvestment, otherCosts` params) is feasible: the call site in `calculateAnalysis` (L1034) has `property`, `financial`, and `sellNow` all in scope. (Call site confirmed at L1034, not literally L1033, but within the same local scope — immaterial.)
-5. **`pushUniqueLines` adds meta lines to BOTH cards** (`sellNow.breakdown.lines` and `holdAndRent.breakdown.lines`), and **ResultsPanel reads meta lines from the single SELL card** via `lineOf(sellNow.breakdown, 'financial.loanProgram')` etc., with an explicit in-code comment "任一卡都附相同 meta 行，取 sellNow 卡即可". NIT-1's single-card-read plan matches the established pattern; no double display.
-6. **Part B sunk-cost rationale is source-true** (the crux of the task):
-   - `sellEndWealth.endWealth = netProceeds × (1+alt%)^N` — does NOT read `initialInvestment` (L783).
-   - `holdEndWealth` V1 `endWealth = initialInvestment + totalReturn`, with `initialInvestment` reverse-derived from the identity (L826-L835) — also does not add fees.
-   - `decideRecommendation` uses `diff = holdEW.endWealth − sellEW.endWealth` (L1026), so a constant added to both sides cancels → recommendation unchanged.
-   - CAGR = `(endWealth/initialInvestment)^(1/N) − 1` (L753-L761), so folding fees into `initialInvestment` would inflate the denominator and depress both CAGRs without aiding the decision — a genuine misleading signal.
-   - Therefore display-only is "don't manufacture a false signal," not "ignore information." The identity-break and CAGR-pollution arguments in §7.1 are correct.
-7. **Precision model (MEDIUM-1)**: the cited oracles (`-0.09`, `18.45`, `843.6`, `1410.3`) exist and are asserted with `toBeCloseTo(_, 1)` for money / `toBeCloseTo(_, 2)` for percent in `ResultsPanel.correctness.test.tsx` (L89-L107). The distinction "engine-layer exact (`toBe`) vs display-layer existing tolerance" is accurate, and T-A1 correctly uses `toBe` on `resolveLoan` output for the authoritative to-the-cent claim.
-8. **`loanInputMode` exists** (`'program' | 'manual'`) in App and FinancialForm; the `program`-only conditional render of LTV/rate/cap and the resolved readout is real (`FinancialForm.tsx` L208, L261). FR-A8/§6's "manual hides appraisal input" mirrors the existing "manual hides LTV/rate/cap" exactly.
-9. **`financialForEngine` spreads `...financialData` in both modes** (`App.tsx` L258-L263), so `otherPurchaseCostsWan` reaches the engine in program AND manual mode — §7.4's "flows automatically" claim holds. In manual mode `loanAmount` is the user's manual value (not resolvedLoan), so the appraisal floor correctly has no effect there (consistent with FR-A8).
-10. **No `ResolvedLoan` object literals anywhere** — every `ResolvedLoan` is produced by `resolveLoan(...)` (tests and App alike). Adding 4 new *required* fields to `ResolvedLoan` is therefore typecheck-safe, since only `resolveLoan` (which the design updates) constructs it.
-11. **No `toHaveLength` / snapshot assertion on breakdown line arrays** exists, so appending lines when binding/costs>0 cannot break a hard line-count. Combined with the §9 "push only when deviating from default" rule, default DOM is provably unchanged. AC-2's explicit "two new testids ABSENT at default" is a sound, cheap guard.
-12. **Cap/blend/revert interaction with the floor is sound.** At ratio=100, `loanBase=price` → identical to current (algebraic no-op). At ratio<100, a lower `loanBase` shrinks both `baseLoanable` and the blend `generalLoanable`; if `generalLoanable` goes negative, `excessPart = max(0, min(excessWanted, negative)) = 0` → loan caps at `cap` (correct). It is also possible that a floor drops `baseLoanable` below `cap` so blend no longer fires — this is correct behavior, not a bug, and §5.3/FR-A3 describe it accurately.
+1. **`resolveLoan(...).loanAmount` IS the bank ceiling, and the design reuses it rather than re-deriving.** `src/utils/loanProgram.ts` computes `loanBase = min(appraisalValue, price)`, `baseLoanable = loanBase × ltvPct/100`, then cap/blend → `loanAmount`. The design consumes `resolvedLoan.loanAmount` as `bankMax` and never re-implements that math (design §2, §4.1). The new helper `resolveDownPaymentLoan` explicitly does NOT call `resolveLoan`; it takes `bankMax` as a param. No double logic. ✔
+
+2. **`resolveLoan` does NOT clamp `ltvPct ≤ 100`.** Source: `const ltvPct = overrides?.ltvPct ?? effective.defaultLtvPct` — no upper bound. 一般貸款 `loanCapWan: Infinity`. So with `appraisalRatioPct = 100` and `ltvPct > 100`, `bankMax = price × ltvPct/100 > price`. The design's HIGH-1 fix (the load-bearing `min(wantLoan, max)`, AC-5b/T-DP5b) is grounded in real source behavior, not a hypothetical. ✔
+
+3. **AC-2/AC-3 oracle is arithmetically correct.** `resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 })`: price 1321, appraisalValue 1321, loanBase min(1321,1321)=1321, baseLoanable 1321×0.7 = 924.7, cap Infinity ⇒ unblended ⇒ `loanAmount === 924.7`. Design's named fixture (MEDIUM-1 fix) is exact. ✔
+
+4. **Both end-wealths thread off `loanAmount`.** `calculateSellNow` and `calculateHoldAndRent` each compute `initialInvestment = property.purchasePrice − financial.loanAmount`. `sellEndWealth` uses `sellNow.initialInvestment`; `holdEndWealth` back-derives an `initialInvestment` that also moves with `loanAmount` (via `propertyNetAtN`/`remainingLoan`/`totalInterestPaid`). Feeding the capped `loanAmount` through the unchanged `financialForEngine` path moves BOTH SELL and HOLD end-wealth (design FR-5, AC-8). End-wealth identity preserved. ✔
+
+5. **`appendEndWealthAndMetaLines` signature + conditional-push + idempotency exist as described.** It already receives `purchasePrice` and `initialInvestment (= sellNow.initialInvestment)` as explicit params; it reads meta off `scenario.*`; it pushes lines keyed by `id` and dedups via `pushUniqueLines`. The 鑑價基準 line (`appraisalBinding === true`) and 自備款 line (`otherCosts > 0`) are exact precedents for the proposed `financial.downPaymentCap` line (pushed only when `capped`, formula last-number = `f(value)`). No signature change needed — the design's §7.3 claim holds. ✔
+
+6. **`App.handleCalculate` calls `resolveLoan` unconditionally and selects `financialForEngine` with a 2-way ternary (program/manual).** `loanInputMode` state is `'program' | 'manual'`; deps array present; `FinancialForm` already receives `appraisalRatioPct`/`onAppraisalRatioChange`. The design's 3-way widening + new `downPaymentWan` state + deps addition is a faithful, minimal extension. ✔
+
+7. **`FinancialForm.tsx` gates are where the design says.** 鑑價比例 block + its note gated `loanInputMode === 'program'` (~line 273); LTV/利率/cap editor block (~line 219) and `loan-resolved-readout` (~line 306) also `=== 'program'`. Existing testids `loan-mode-program`, `loan-mode-manual`, `loan-appraisal-input`, `loan-resolved-readout` confirmed. The design's exact gate change (widen ONLY the 鑑價 block to `program || downPayment`, leave the other two) is precise and correct. ✔
+
+8. **No-NaN proof holds.** `resolveDownPaymentLoan` (§4.2) has no division; every output is a clamp/subtraction of finite `≥ 0` operands. `price=0`, `bankMax=0`, `NaN`/blank/negative/`≥price` 頭期款 all collapse to finite values. Downstream CAGR/annualized already guard `initialInvestment ≤ 0` and negative base with a sentinel (verified in `annualizedReturnOrSentinel`), so even `loanAmount = price` (→ `initialInvestment = 0`) yields a sentinel, not Infinity/NaN. ✔
+
+9. **個人信用 is documented as NOT modeled.** §8 states the tool models 3 of the 4 user-named drivers (成數/鑑價/方案) and explicitly does NOT fabricate a credit model; every bank-max surface carries the honesty caption. Matches the user's own framing in message 11. ✔
 
 ## Unverified / Wrong Assumptions
 
-- None found. Every load-bearing claim (file, symbol, line, formula, and the prior-review resolutions) was checked and holds. The one minor line-number slip (call site "L1033" vs actual L1034) does not affect correctness — the required locals are in scope at the real call site.
+None. Every source-dependent claim in the design was checked against the actual files and found accurate. The design's §15 self-reported fixes (HIGH-1, MEDIUM-1/2, NIT-1/2) are all substantiated by the current source.
+
+---
+
+## Blocking-condition checklist (task-mandated)
+
+| Blocking condition | Result |
+|---|---|
+| Engine-math change beyond a new way to arrive at `loanAmount` | **Not triggered** — only a pure helper + 3-way selection; `calculator.ts` arithmetic untouched (the sole edit is a conditional display-only breakdown line). |
+| Broken end-wealth identity (loan must thread to BOTH SELL & HOLD) | **Not triggered** — verified both paths derive from `loanAmount` (Verified #4). |
+| Stale/NaN state possible on mode switch | **Not triggered** — independent per-mode state, compute-time selection, full input guards (§4.2, §5). |
+| Bank-max NOT reusing `resolveLoan` ceiling (double logic) | **Not triggered** — consumes `resolvedLoan.loanAmount`; helper takes `bankMax` as param; NFR-3 requires ≥1 unit + 1 component test to derive it from a LIVE `resolveLoan` call (Verified #1). |
+| Missing/wrong over-max notice (must state max X and min down Y = 買價 − X) | **Not triggered** — §6.2 notice + §7.3 engine-sourced line both state X and Y = 買價 − X. |
+| Fabricating a credit-score model | **Not triggered** — §8 documents 個人信用 as NOT modeled (Verified #9). |
+| Unhandled edges (≥price, ≤0, blank, NaN) or any NaN/Infinity | **Not triggered** — §4.4 table + no-division proof (Verified #8). |
+| Default mode not confirmed to preserve numbers to the cent | **Not triggered** — §14/NFR-1: helper runs only in downPayment mode; `downPaymentResolved` undefined otherwise; cap line pushed only when `capped`; strict `toBe` regression. |
+
+No blocking condition applies.
 
 ---
 
 ## Findings
 
-### NIT-1 — `initialInvestment` param passed to `appendEndWealthAndMetaLines` must be the SELL card's value, and the design should name that invariant to prevent a HOLD/SELL mismatch.
-**Where**: §7.3 / §9 updated signature — `initialInvestment` param = "頭期款（= sellNow.initialInvestment）".
-**Why it's only a NIT**: both cards' `initialInvestment` equal `purchasePrice − loanAmount` in the default/engine path, so they coincide today. But `holdEndWealth` *reverse-derives* its `initialInvestment` from the V1 identity (L826-L835), which can differ from `sellNow.initialInvestment` under some conventions/edge inputs. The `selfPay` line is then pushed (via `pushUniqueLines`) into *both* card breakdowns while being computed from the SELL value only. Since ResultsPanel reads it from the SELL card (NIT-1 of the design), this is consistent — but the design should state the invariant so an implementer doesn't later source `initialInvestment` from `holdEW.initialInvestment`.
-**Concrete fix**: In §9, annotate the param as `initialInvestment: number // MUST be sellNow.initialInvestment (= purchasePrice − loanAmount); do NOT use holdEW.initialInvestment` and add one assertion to T-B1 that `selfPay.value === sellNow.initialInvestment + otherCosts` (not `holdEndWealth.initialInvestment + otherCosts`).
+1. **NIT** — §6.3, source `FinancialForm.tsx` line 337. In `program` mode the disabled 貸款金額 field reads `parseFloat(resolved.loanAmount.toFixed(1))`. The design says downPayment mode should show "the derived `loanAmount`" disabled, but does not name the source expression for that field in downPayment mode. Concrete fix: specify it reads `parseFloat(resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount).loanAmount.toFixed(1))` (and the rate field reads `parseFloat(resolved.blendedRate.toFixed(3))`), i.e. the same live helper the `loan-downpayment-readout` uses, so the three surfaces stay single-sourced. Does not block implementation (an implementer following the §7.4 "same helper" rule would arrive here naturally).
 
-### NIT-2 — Add an explicit "no new required-field breakage" note / typecheck expectation for `ResolvedLoan`.
-**Where**: §5.2 (ResolvedLoan telemetry) / §12 test plan / NFR-5.
-**Why it's only a NIT**: I verified there are no `ResolvedLoan` object literals, so the 4 new required fields are safe. But the design presents them as plain additions without stating *why* making them required (not optional) is safe. A future contributor adding a hand-built `ResolvedLoan` literal in a test would hit a non-obvious typecheck error.
-**Concrete fix**: Add one line to §5.2: "These 4 fields are safe as *required* because `resolveLoan` is the sole constructor of `ResolvedLoan` (verified: no object literals in `src/`); if any test later needs a literal, extend via `resolveLoan(...)` not a hand-built object." Optionally keep `tsc` 0-error (NFR-5) as the guard already covers this.
+2. **NIT** — §9 / §7.3: the new `ScenarioData.downPaymentResolved?` field must be populated into `scenarioWithParams` ONLY in downPayment mode (design says so in §7.2's `downPaymentResolved` local, but §7.2's `scenarioWithParams` snippet is elided with "unchanged except it also threads `downPaymentResolved`"). Concrete fix: in `handleCalculate`, add `downPaymentResolved` to the `scenarioWithParams` object literal (value = the `downPaymentResolved` local, which is `undefined` outside downPayment mode). Pinned implicitly by AC-10/T-DP10 (absent in default mode), so low risk.
+
+3. **NIT** — §4.3 rate simplification (blended rate slightly over-states cost for a sub-cap loan below a blended `bankMax`). The design documents this as an intentional conservative simplification and justifies rejecting the alternative (would duplicate blend math, violating §2). Acceptable as designed; no change required. Flagged only so the implementer preserves the §7.3 breakdown note that discloses it.
 
 ---
 
-## Coverage of the task's required verification points
+## Verdict rationale
 
-**Part A**
-- 鑑價比例 default 100% reproduces current numbers to the cent: YES — AC-0/T-A1 use `toBe` on `resolveLoan` output (engine-layer exact), which is the correct authoritative test given `min(price,price)=price` is an algebraic no-op. ✓
-- `min(appraisal, price)×LTV` applied BEFORE LTV: YES — `loanBase = min(appraisalValue, price)` then `baseLoanable = loanBase×LTV` (§5.3), floor precedes LTV. ✓
-- Correct interaction with cap / 額度上限 / blend / applicability-revert: YES — floor only changes the LTV multiplicand; cap/blend/revert run on the floored `baseLoanable`; blend top-up also switched to `loanBase` (necessary, verified). Guarded edges sound. ✓ (T-A3/T-A4 cover.)
-- Threads to loanAmount → 頭期款 → initialInvestment → BOTH SELL and HOLD end-wealth: YES — engine consumes `financial.loanAmount`; both paths use `purchasePrice − loanAmount`; AC-A3/T-A6 assert both paths move. ✓
-- ratio=0 / very-low guarded: YES — `[0,100]` closed domain; `0`→loan 0, `initialInvestment===price` (strict); `NaN/undefined/non-finite`→100 (no-op); negative→0; `0.0001`→finite. AC-A4/T-A5/E-A3 pin exact mappings. ✓
-- Appraisal label honest + labeled as user assumption: YES — L1 (honest, program-mode only per NIT-3), L2 (USER ASSUMPTION caption). ✓
-
-**Part B**
-- Fee-treatment decision EXPLICIT and SOUND: YES — display-only; 自備款=頭期款+雜費 defined; fees excluded from forward sell-vs-hold with a source-grounded sunk-cost rationale (identity-break + CAGR-denominator pollution). No silent double-count, no hidden sunk cost. The "doesn't answer historical payback" limitation is honestly disclosed (§7.1 代價段, L3, §13). ✓
-
-**No-regression surface**
-- end-wealth identity (V1 `endWealth===initialInvestment+totalReturn`): preserved (fees not folded in). ✓
-- recommendation + NEUTRAL_BAND_WAN: unchanged (constant cancels in diff). ✓ (AC-B2.)
-- house-type typed-liquidity: T-A8 smoke test (typed-liquidity × ratio=80 → finite). ✓
-- loan-program / V1/V2: existing blend/convention lines unaffected; new lines gated. ✓
-- transparency anti-drift extended to new lines: AC-D1/T-D1 assert formula-last-number == `f(line.value)`. ✓
-- liquidity-OFF baseline / no-NaN: NFR-2 + guards + E-A3. ✓
-- to-the-cent regression test: AC-0 / T-A1 (`toBe`). ✓
+Count of HIGH + MEDIUM findings = 0 ⇒ **APPROVED**. The three findings are NITs (display-wiring precision and one disclosed, justified simplification); none blocks implementation, and none maps to a task blocking condition. The design is internally consistent, grounded in verified source behavior, and unambiguous enough to implement: the bank-max single-source reuse, the load-bearing `min(wantLoan, bankMax)` invariant (correctly NOT assuming `bankMax ≤ price`), the no-NaN guards, the both-paths end-wealth linkage, the honest no-credit-model labeling, and the to-the-cent default-mode preservation are all specified with concrete algorithms, numbered ACs, and a live-`resolveLoan` test requirement that prevents a faked ceiling from passing.

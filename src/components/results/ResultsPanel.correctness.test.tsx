@@ -24,7 +24,7 @@ import { ResultsPanel } from './ResultsPanel'
 import { calculateAnalysis, formatMoneyBreakdown } from '../../utils/calculator'
 import { HOUSE_TYPE_PROFILES } from '../../utils/houseType'
 import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram'
-import type { PropertyData, FinancialData, ScenarioData, LiquidityResolved } from '../../types'
+import type { PropertyData, FinancialData, ScenarioData, LiquidityResolved, DownPaymentResolved } from '../../types'
 
 afterEach(() => cleanup())
 
@@ -695,5 +695,40 @@ describe('鑑價基準（Part A）+ 自備款/雜費（Part B）— design §12.
       const last = nums![nums!.length - 1].replace(/,/g, '')
       expect(parseFloat(last)).toBeCloseTo(parseFloat(formatMoneyBreakdown(line!.value).replace(/,/g, '')), 6)
     }
+  })
+
+  // --- T-DP10：頭期款 cap 行渲染（capped → line-downPaymentCap 出現；undefined → ABSENT；AC-10） ---
+  it('T-DP10a downPaymentResolved.capped=true → line-downPaymentCap 渲染（含 formula/note）', () => {
+    const dpResolved: DownPaymentResolved = {
+      loanAmount: 924.7,
+      downPayment: 396.3,
+      bankMax: 924.7,
+      wantLoan: 1121,
+      capped: true,
+      minDownPayment: 396.3,
+    }
+    const result = calculateAnalysis(
+      baseProperty,
+      { ...baseFinancial, loanAmount: dpResolved.loanAmount },
+      { ...baseScenario, downPaymentResolved: dpResolved },
+      null,
+    )
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    const line = screen.getByTestId('line-downPaymentCap')
+    expect(line).toBeTruthy()
+    expect(line.textContent).toContain('頭期款不足提示')
+    expect(line.textContent).toContain('銀行最多可貸')
+    expect(line.textContent).toContain('個人信用') // note
+  })
+
+  it('T-DP10b downPaymentResolved=undefined（default 模式）→ line-downPaymentCap ABSENT', () => {
+    const result = calculateAnalysis(
+      baseProperty,
+      { ...baseFinancial, otherPurchaseCostsWan: 0 },
+      { ...baseScenario },
+      null,
+    )
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    expect(screen.queryByTestId('line-downPaymentCap')).toBeNull()
   })
 })

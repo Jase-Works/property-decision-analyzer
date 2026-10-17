@@ -1227,6 +1227,22 @@ function appendEndWealthAndMetaLines(
     });
   }
 
+  // --- 頭期款不足提示行（design §7.3）：engine-sourced，anti-drift。 ---
+  // 僅 downPayment 模式且 capped===true 時 push（§14 單一規則）；program/manual 模式
+  // downPaymentResolved===undefined → 不 push → DOM 不回歸（default-mode 到分保留）。
+  // value = minDownPayment（Y），formula 末尾數字 == f(Y)（anti-drift）。無算術變更。
+  const dp = scenario.downPaymentResolved;
+  if (dp && dp.capped) {
+    metaLines.push({
+      id: 'financial.downPaymentCap',
+      label: '頭期款不足提示',
+      value: dp.minDownPayment,
+      unit: '萬',
+      formula: `銀行最多可貸 ${f(dp.bankMax)}；頭期款至少需 = 買價 ${f(purchasePrice)} − 銀行最多可貸 ${f(dp.bankMax)} = ${f(dp.minDownPayment)}`,
+      note: '您的頭期款低於方案/成數上限所需的下限，已自動以銀行可貸上限計算；利率採方案/加權利率（簡化），實際核貸另受個人信用等影響',
+    });
+  }
+
   // 冪等附加（以 id 去重）。
   pushUniqueLines(sellNow.breakdown.lines, [...sellLines, ...metaLines]);
   pushUniqueLines(holdAndRent.breakdown.lines, [...holdLines, ...metaLines]);

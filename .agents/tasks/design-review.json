@@ -2,22 +2,22 @@
   "verdict": "APPROVED",
   "findings": [
     {
-      "id": "NIT-1",
       "severity": "NIT",
-      "title": "initialInvestment param must be sellNow.initialInvestment; name the invariant to avoid a HOLD/SELL mismatch",
-      "where": "§7.3 / §9 updated appendEndWealthAndMetaLines signature",
-      "detail": "holdEndWealth reverse-derives its own initialInvestment from the V1 identity (calculator.ts L826-L835), which can diverge from sellNow.initialInvestment under some conventions/edge inputs. The selfPay line is pushed into both card breakdowns but computed from the SELL value; ResultsPanel reads it from the SELL card, so it is consistent today. State the invariant so an implementer does not later source initialInvestment from holdEW.initialInvestment.",
-      "fix": "Annotate the param as 'initialInvestment MUST be sellNow.initialInvestment (= purchasePrice - loanAmount), not holdEW.initialInvestment' and assert selfPay.value === sellNow.initialInvestment + otherCosts in T-B1.",
-      "blocking": false
+      "location": "design.md §6.3 / FinancialForm.tsx line 337",
+      "problem": "Design says the disabled 貸款金額/利率 fields in downPayment mode show 'the derived loanAmount/rate', but does not name the source expression (program mode uses parseFloat(resolved.loanAmount.toFixed(1))).",
+      "fix": "Specify the downPayment-mode disabled field reads parseFloat(resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount).loanAmount.toFixed(1)) and the rate reads parseFloat(resolved.blendedRate.toFixed(3)) — the same live helper the loan-downpayment-readout uses, keeping all surfaces single-sourced."
     },
     {
-      "id": "NIT-2",
       "severity": "NIT",
-      "title": "Note why the 4 new required ResolvedLoan fields are typecheck-safe",
-      "where": "§5.2 ResolvedLoan telemetry / NFR-5",
-      "detail": "Verified there are no ResolvedLoan object literals in src/ (every ResolvedLoan is produced by resolveLoan), so adding 4 required fields is safe. The design does not state this, so a future contributor hand-building a ResolvedLoan literal in a test would hit a non-obvious typecheck error.",
-      "fix": "Add one line to §5.2 stating resolveLoan is the sole constructor (no literals in src/, verified) and that any future need should extend via resolveLoan(...), with tsc 0-error (NFR-5) as the guard.",
-      "blocking": false
+      "location": "design.md §7.2 / §9",
+      "problem": "The §7.2 scenarioWithParams snippet is elided ('unchanged except it also threads downPaymentResolved'); the exact object-literal addition is not shown.",
+      "fix": "In handleCalculate, add downPaymentResolved to the scenarioWithParams object literal (value = the downPaymentResolved local, undefined outside downPayment mode). Pinned by AC-10/T-DP10 (absent in default mode)."
+    },
+    {
+      "severity": "NIT",
+      "location": "design.md §4.3",
+      "problem": "Blended rate slightly over-states cost for a sub-cap loan sitting below a blended bankMax; documented as an intentional conservative simplification.",
+      "fix": "No change required; preserve the §7.3 breakdown note that discloses the simplification so users see it."
     }
   ],
   "reviewDoc": "/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign/.agents/tasks/design-review.md"

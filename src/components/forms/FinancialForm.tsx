@@ -13,9 +13,10 @@ import type {
   HouseUseType,
   LoanProgram,
   LoanOverrides,
+  LoanInputMode,
 } from '../../types';
 import { HOUSE_TYPE_PROFILES } from '../../utils/houseType';
-import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram';
+import { LOAN_PROGRAM_PROFILES, resolveLoan, resolveDownPaymentLoan } from '../../utils/loanProgram';
 
 interface FinancialFormProps {
   data: FinancialData;
@@ -28,9 +29,12 @@ interface FinancialFormProps {
   onLoanProgramChange: (p: LoanProgram) => void;
   loanOverrides: LoanOverrides;
   onLoanOverridesChange: (o: LoanOverrides) => void;
-  loanInputMode: 'program' | 'manual';
-  onLoanInputModeChange: (m: 'program' | 'manual') => void;
-  // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100。僅 program 模式生效/顯示。
+  loanInputMode: LoanInputMode;
+  onLoanInputModeChange: (m: LoanInputMode) => void;
+  // 頭期款模式（design §5/§6）：使用者打算先付的現金（萬元）。
+  downPaymentWan: number;
+  onDownPaymentChange: (n: number) => void;
+  // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100。program/downPayment 模式顯示。
   appraisalRatioPct: number;
   onAppraisalRatioChange: (pct: number) => void;
 }
@@ -87,6 +91,8 @@ export function FinancialForm({
   onLoanOverridesChange,
   loanInputMode,
   onLoanInputModeChange,
+  downPaymentWan,
+  onDownPaymentChange,
   appraisalRatioPct,
   onAppraisalRatioChange,
 }: FinancialFormProps) {
@@ -109,6 +115,9 @@ export function FinancialForm({
   const effLtv = loanOverrides.ltvPct ?? selectedProfile.defaultLtvPct;
   const effRate = loanOverrides.ratePct ?? selectedProfile.defaultRatePct;
   const effCap = loanOverrides.cap ?? selectedProfile.loanCapWan;
+  // 頭期款模式 readout/notice 用的解析（design §7.4）：bankMax = resolved.loanAmount（與
+  // handleCalculate 用同一天花板 → readout == 分析結果）。loan = min(買價 − 頭期款, bankMax)。
+  const dp = resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount);
 
   // 當房產資料或市場資料變更時，自動填入智慧預設值
   useEffect(() => {
@@ -211,6 +220,17 @@ export function FinancialForm({
               >
                 自訂貸款金額
               </button>
+              <button
+                type="button"
+                data-testid="loan-mode-downpayment"
+                aria-pressed={loanInputMode === 'downPayment'}
+                onClick={() => onLoanInputModeChange('downPayment')}
+                className={`px-3 py-1.5 text-sm transition-colors border-l border-emerald-300 ${
+                  loanInputMode === 'downPayment' ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                頭期款
+              </button>
             </div>
 
             {/* 可編輯 LTV / 利率 / 額度上限（三者皆驅動 resolveLoan；design §4.6）。
@@ -268,9 +288,52 @@ export function FinancialForm({
             </div>
             )}
 
-            {/* 鑑價比例（Part A；design §5.4/§8）：USER ASSUMPTION。僅 program 模式顯示（§6/NIT-3）。
+            {/* 頭期款模式區塊（design §6.2）：loan = 買價 − 頭期款，cap 於銀行上限。
+                輸入頭期款 → readout 顯示 銀行最多可貸/貸款額/實際頭期款；若超過上限 → 提示最低頭期款 Y。 */}
+            {loanInputMode === 'downPayment' && (
+              <div className="mt-3">
+                <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="loan-downpayment-input">
+                  頭期款（萬元；您打算先付的現金）
+                </label>
+                <input
+                  id="loan-downpayment-input"
+                  type="number"
+                  data-testid="loan-downpayment-input"
+                  value={downPaymentWan || ''}
+                  onChange={(e) => onDownPaymentChange(parseFloat(e.target.value) || 0)}
+                  placeholder="例如：300（0 = 想貸滿，借到銀行上限）"
+                  min="0"
+                  step="1"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+
+                {/* 銀行上限 readout（與 handleCalculate 同源 → readout == 分析結果）。 */}
+                {purchasePrice > 0 && (
+                  <p className="text-xs text-emerald-800 mt-2" data-testid="loan-downpayment-readout">
+                    依此方案與成數上限，銀行最多可貸 {dp.bankMax.toFixed(1)} 萬 · 您的貸款額 {dp.loanAmount.toFixed(1)} 萬 ·
+                    實際頭期款 {dp.downPayment.toFixed(1)} 萬
+                  </p>
+                )}
+
+                {/* 超過上限提示（design §6.2 逐字 copy + §8 誠實 caption）。 */}
+                {dp.capped && (
+                  <div
+                    className="mt-2 p-2 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-800"
+                    data-testid="loan-downpayment-notice"
+                  >
+                    依您選擇的方案與成數上限，銀行最多可貸 <strong>{dp.bankMax.toFixed(1)}</strong> 萬，您的頭期款至少需準備{' '}
+                    <strong>{dp.minDownPayment.toFixed(1)}</strong> 萬（= 買價 − 銀行最多可貸）。已自動以銀行可貸上限計算。
+                    <span className="block text-gray-500 mt-1">
+                      銀行實際可貸金額亦受個人信用、收入與銀行政策影響，本工具以方案/成數/鑑價上限為估算基準。
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 鑑價比例（Part A；design §5.4/§8）：USER ASSUMPTION。program/downPayment 模式顯示（§6.2）。
                 <100 時貸款可貸基準 = min(鑑價, 成交價) × LTV → 頭期款升高 → 連動兩路徑期末財富。 */}
-            {loanInputMode === 'program' && (
+            {(loanInputMode === 'program' || loanInputMode === 'downPayment') && (
               <div className="mt-3">
                 {/* L1 誠實標籤 + L2 使用者假設 caption（逐字；design §8） */}
                 <div
@@ -331,12 +394,21 @@ export function FinancialForm({
                 {loanInputMode === 'program' && (
                   <span className="ml-1 text-xs font-normal text-gray-400">（方案模式：由 LTV 推算，此欄僅供顯示，不影響計算）</span>
                 )}
+                {loanInputMode === 'downPayment' && (
+                  <span className="ml-1 text-xs font-normal text-gray-400">（頭期款模式：由買價−頭期款推得、受銀行上限 cap，此欄僅供顯示）</span>
+                )}
               </label>
               <input
                 type="number"
-                value={loanInputMode === 'program' ? parseFloat(resolved.loanAmount.toFixed(1)) : (data.loanAmount || '')}
+                value={
+                  loanInputMode === 'program'
+                    ? parseFloat(resolved.loanAmount.toFixed(1))
+                    : loanInputMode === 'downPayment'
+                    ? parseFloat(dp.loanAmount.toFixed(1))
+                    : (data.loanAmount || '')
+                }
                 onChange={(e) => handleChange('loanAmount', parseFloat(e.target.value) || 0)}
-                disabled={loanInputMode === 'program'}
+                disabled={loanInputMode === 'program' || loanInputMode === 'downPayment'}
                 placeholder="例如：1000"
                 min="0"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
@@ -350,12 +422,19 @@ export function FinancialForm({
                 {loanInputMode === 'program' && (
                   <span className="ml-1 text-xs font-normal text-gray-400">（方案模式：採方案/加權利率，此欄僅供顯示，不影響計算）</span>
                 )}
+                {loanInputMode === 'downPayment' && (
+                  <span className="ml-1 text-xs font-normal text-gray-400">（頭期款模式：採方案/加權利率，此欄僅供顯示）</span>
+                )}
               </label>
               <input
                 type="number"
-                value={loanInputMode === 'program' ? parseFloat(resolved.blendedRate.toFixed(3)) : (data.loanInterestRate || '')}
+                value={
+                  loanInputMode === 'program' || loanInputMode === 'downPayment'
+                    ? parseFloat(resolved.blendedRate.toFixed(3))
+                    : (data.loanInterestRate || '')
+                }
                 onChange={(e) => handleChange('loanInterestRate', parseFloat(e.target.value) || 0)}
-                disabled={loanInputMode === 'program'}
+                disabled={loanInputMode === 'program' || loanInputMode === 'downPayment'}
                 placeholder={`預設 ${smartDefaults.loanInterestRate}%`}
                 min="0"
                 step="0.01"

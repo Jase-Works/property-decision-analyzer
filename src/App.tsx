@@ -24,12 +24,14 @@ import type {
   HouseUseType,
   LoanProgram,
   LoanOverrides,
+  LoanInputMode,
+  DownPaymentResolved,
   IdleCashConvention,
 } from './types';
 import type { MacroAssumptions } from './types/prediction';
 import { calculateAnalysis } from './utils/calculator';
 import { HOUSE_TYPE_PROFILES } from './utils/houseType';
-import { LOAN_PROGRAM_PROFILES, resolveLoan } from './utils/loanProgram';
+import { LOAN_PROGRAM_PROFILES, resolveLoan, resolveDownPaymentLoan } from './utils/loanProgram';
 import { resolveGrowthRates, getScenarioAssumptions } from './utils/predictor';
 import { LIQUIDITY_DISCOUNT, resolveLiquidity, resolveExpectedSellingPrice } from './utils/liquidity';
 import marketDataCache from './data/market-data-cache.json';
@@ -95,7 +97,10 @@ function App() {
   const [houseType, setHouseType] = useState<HouseUseType>('住家用');
   const [loanProgram, setLoanProgram] = useState<LoanProgram>('一般貸款');
   const [loanOverrides, setLoanOverrides] = useState<LoanOverrides>({});
-  const [loanInputMode, setLoanInputMode] = useState<'program' | 'manual'>('program');
+  // 貸款輸入模式（design §3）：'program'（DEFAULT）/ 'manual' / 'downPayment'（頭期款，NEW）。
+  const [loanInputMode, setLoanInputMode] = useState<LoanInputMode>('program');
+  // 頭期款模式（design §5）：使用者打算先付的現金（萬元）；預設 0 = 0-down → 借銀行上限。
+  const [downPaymentWan, setDownPaymentWan] = useState<number>(0);
   // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100 = 鑑價=成交價，完全重現現況。
   const [appraisalRatioPct, setAppraisalRatioPct] = useState<number>(100);
   const [idleCashConvention, setIdleCashConvention] = useState<IdleCashConvention>('nominal');
@@ -254,17 +259,33 @@ function App() {
       houseTypeProfile,
     );
 
-    // 貸款輸入模式（Q6「兩個都做成可切換」）：
-    //   'program'：以方案推得的 loanAmount + 加權利率驅動引擎（LTV/利率/額度上限真正連動）。
-    //   'manual' ：沿用使用者在 FinancialForm 直接輸入的 loanAmount / 利率（方案行仍顯示供對照）。
-    const financialForEngine: FinancialData =
-      loanInputMode === 'program'
-        ? {
-            ...financialData,
-            loanAmount: resolvedLoan.loanAmount,
-            loanInterestRate: resolvedLoan.blendedRate,
-          }
-        : financialData;
+    // 貸款輸入模式（design §3；Q6「兩個都做成可切換」擴為三模式）：
+    //   'program'    ：以方案推得的 loanAmount + 加權利率驅動引擎（LTV/利率/額度上限真正連動）。
+    //   'downPayment'：loan = min(買價 − 頭期款, bankMax)，bankMax = resolvedLoan.loanAmount
+    //                  （§2 重用天花板，不重算）；利率一律用 resolvedLoan.blendedRate（§4.3）。
+    //   'manual'     ：沿用使用者在 FinancialForm 直接輸入的 loanAmount / 利率（方案行仍顯示供對照）。
+    let financialForEngine: FinancialData;
+    let downPaymentResolved: DownPaymentResolved | undefined;
+    if (loanInputMode === 'program') {
+      financialForEngine = {
+        ...financialData,
+        loanAmount: resolvedLoan.loanAmount,
+        loanInterestRate: resolvedLoan.blendedRate,
+      };
+    } else if (loanInputMode === 'downPayment') {
+      downPaymentResolved = resolveDownPaymentLoan(
+        propertyData.purchasePrice,
+        downPaymentWan,
+        resolvedLoan.loanAmount,
+      );
+      financialForEngine = {
+        ...financialData,
+        loanAmount: downPaymentResolved.loanAmount,
+        loanInterestRate: resolvedLoan.blendedRate, // §4.3：capped/未capped 皆用 blendedRate
+      };
+    } else {
+      financialForEngine = financialData;
+    }
 
     const scenarioWithParams: ScenarioData = {
       ...scenarioData,
@@ -283,6 +304,8 @@ function App() {
       resolvedLoan,
       // 以 effectiveOverrides（含鑑價比例）作為 breakdown 的 LTV/利率/cap 顯示來源，與實際一致。
       loanOverrides: effectiveOverrides,
+      // 頭期款模式解析（§7.3）：僅 downPayment 模式為物件、否則 undefined → 其他模式 DOM 不回歸。
+      downPaymentResolved,
     };
 
     const analysisResult = calculateAnalysis(
@@ -292,7 +315,7 @@ function App() {
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, idleCashConvention, appraisalRatioPct]);
+  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, downPaymentWan, idleCashConvention, appraisalRatioPct]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -384,6 +407,8 @@ function App() {
               onLoanOverridesChange={setLoanOverrides}
               loanInputMode={loanInputMode}
               onLoanInputModeChange={setLoanInputMode}
+              downPaymentWan={downPaymentWan}
+              onDownPaymentChange={setDownPaymentWan}
               appraisalRatioPct={appraisalRatioPct}
               onAppraisalRatioChange={setAppraisalRatioPct}
             />

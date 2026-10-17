@@ -1,152 +1,112 @@
-# Implementation Plan — Correctness-Hardening Pass (transparency-connectivity)
+# Implementation Plan — 頭期款（down-payment）第三輸入模式 (TDD)
 
-Source of truth: `.agents/tasks/design-addendum.md` (APPROVED, gate `design-review.json`). This plan sequences that design; it does not re-decide architecture. Follow TDD: write/adjust the failing test (RED), make it pass (GREEN), keep everything else green.
+**Source of truth**: `.agents/tasks/design.md` (APPROVED, verdict in `design-review.md`). This plan sequences that design into RED→GREEN steps; it does not re-decide architecture. Where the review left 3 NITs, they are folded into the relevant steps (NIT-1 → step 3 field sources; NIT-2 → step 4 `scenarioWithParams` threading; NIT-3 → step 5 breakdown note).
 
-**Worktree (all paths absolute under):** `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity`
-**Branch:** `transparency-connectivity` (do NOT create a new worktree/branch; use `git -C "<worktree>"`).
-**Baseline (green):** build 0 TS errors; `vitest` 141/141; `oxlint` exit 0 / 15 pre-existing warnings; 3 Playwright e2e pass; chromium verified runnable (`setup-baseline.md`).
+**Worktree (absolute)**: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign`
+All paths below are relative to that worktree root. Use absolute paths when running tools.
 
-Governing decisions (from design §0, locked):
-- **Single forward horizon N = `scenario.holdingPeriodYears`** for ALL annualization and ALL compounding on BOTH cards. "購入至今" is a sunk period, not a decision-annualization basis.
-- **B4:** macro CPI/salary/population sliders become a *controlled* input owned by `App.macroAssumptions`; `usePrediction` stops owning macro state.
+## Project facts (from exploration — do not re-derive)
 
-Key file paths:
-- Engine: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/utils/calculator.ts`
-- Engine unit tests: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/utils/calculator.test.ts`
-- Results UI: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/components/results/ResultsPanel.tsx`
-- App: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/App.tsx`
-- Prediction hook: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/hooks/usePrediction.ts`
-- Prediction panel: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/components/PredictionPanel.tsx`
-- Scenario form: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/src/components/ScenarioForm.tsx`
-- E2E dir: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/e2e/`
+- **Build**: `npm run build` (= `tsc -b && vite build`). **Typecheck is part of build** (no standalone `tsc` script).
+- **Unit/component tests**: `npm test` (= `vitest run`). Single file: `npx vitest run <path>`.
+- **Lint**: `npm run lint` (= `oxlint`). Baseline floor = **15 warnings, 0 errors** (regression = any new error, or warning count rising).
+- **E2E**: `npx playwright test`. Single file: `npx playwright test e2e/<file>`.
+- **Baseline to preserve** (`.agents/tasks/baseline.md`): unit **258 passed**, e2e **34 passed**, build 0 TS errors. New tests add to these counts; existing counts must not drop.
+- **MCP stays mocked**: unit/component tests pass `marketData = null` or a fixture (see `loanProgram.test.ts` `endWealthsFromLoan`, `App.concern1.test.tsx`); e2e determinizes `Math.random` and asserts DOM contracts, not MCP-dependent absolutes (see `e2e/loan-basis-selfpay.spec.ts` header). No credit/underwriting API anywhere.
+- **`f()` formatter**: `calculator.ts` line 36, `const f = (v) => formatMoneyBreakdown(v)` — the single display authority for breakdown-line numbers (anti-drift).
+- **`endWealthsFromLoan(loanAmount, rate)`**: existing helper in `loanProgram.test.ts` (line 76) running the full engine on `baseProperty`(price 1321)/`baseScenario`(N=5, alt 5%, price −2%) → `{sellNow, holdAndRent, sellEW, holdEW}`. Reused directly for the end-wealth-linkage test (step 2, T-DP8).
+- **`resolveLoan` has NO `ltvPct ≤ 100` clamp** (`loanProgram.ts`: `const ltvPct = overrides?.ltvPct ?? effective.defaultLtvPct`) and 一般貸款 `cap = Infinity` → `bankMax` CAN exceed `price`. This is why `loanAmount = min(wantLoan, bankMax)` is load-bearing (design §4.4 ⚠️, AC-5b).
+- **Oracle**: `resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount === 924.7` (min(1321,1321)×0.7, cap Infinity → unblended). Verified in design-review #3.
 
-> Line numbers below are the design's anchors (verified approximately against source this run; exact lines may drift ±a few — match on the surrounding code/string shown in the design table, not the raw line number).
+## RED→GREEN discipline (applies to every code step)
 
----
+Each feature step is split into **RED** (write failing tests first, run, capture the failure output as TDD evidence) then **GREEN** (write the minimal code to pass, re-run). Per `.kiro` testing policy §2.1 the RED failure output must be observed before GREEN. **Steps are strictly ordered by dependency**: types (1) → pure helper + its tests (2) → App wiring (3) → form UI (4) → breakdown line (5) → results render (6) → component integration (7) → e2e (8) → full-suite regression gate (9). Each step leaves the tree buildable and all prior tests green.
 
-## Phase 1 — Engine correctness (A1/A2 + Part B obligations), TDD
-
-- [ ] 1. **RED: pure-formula hand-verification unit for the A1 fix (design §5.1).**
-      Add a new `it` in `calculator.test.ts` (new or existing `describe` for the A1 time-basis contract) asserting the honest annualization of the investigation worked example: `((321.0 + 182.6) / 321.0) ** (1/5) - 1` → `toBeCloseTo(0.094249, 5)` (= 9.42% at 2 dp). Add a comment documenting the buggy backward basis `((321.0+182.6)/321.0)**(1/3.6)-1 = 0.133256… (13.33%)` as the value being eliminated. This test passes immediately (pure math) and anchors the intended behavior.
-      Files: `src/utils/calculator.test.ts`
-      Verify: `npm test` — new test green; 141 others still green.
-
-- [ ] 2. **RED: update/invert the six old-contract engine test assertions (design §1.3 T1,T3,T4,T5,T6,T7) with written justification.**
-      These encode the OLD backward-basis two-horizon contract and MUST be updated deliberately to the single-forward-horizon contract. Do NOT weaken/delete to pass; each change is an intended oracle/contract update, justified inline with a code comment citing design §1.3 + the recomputed oracle. Leave **T2** (L520–528, `initialInvestment<=0` sentinel) and the L1242 `Number.isFinite(annualizationYears)` guard UNCHANGED.
-        - **T1** (`FEAT-003 #6 … holdingYears=0 … annualizedReturn sentinel`, L493–518, canonical fixture mgmt 3500 / alt 3% / marketData=null, future purchaseDate → holdingYears=0 but N=5): replace `expect(Number.isNaN(r.annualizedReturn)).toBe(true)` with `expect(r.annualizedReturn).toBeCloseTo(-0.019932, 5)` AND add `expect(r.annualizationYears).toBe(5)`; keep the `allFinite([...])` block. Oracle: `((200 − 19.153244)/200)**(1/5) − 1 = −0.019932`. Justification comment: canonical sell-now `totalReturn = −19.153244`, now annualized over forward N=5.
-        - **T3** (growth-connectivity, L844–860, `propertyA` 8y ago, N=5): replace `expect(sell.annualizationYears).toBeGreaterThan(6)` with `expect(sell.annualizationYears).toBe(5)`; update the comment to "左右卡同視野 = 持有/未來 5"; keep `hold.annualizationYears` `toBeCloseTo(5,10)`.
-        - **T4** (`P3 … Oracle C … 左卡 annualizationYears ≈ 3.6`, L1050–1052, `propertyC` 3.6y ago, N=1): replace `toBeCloseTo(3.6, 1)` with `expect(sellNow.annualizationYears).toBe(1)`.
-        - **T5** (`P3 … 兩卡年化基準不同`, L1058–1064): INVERT to `expect(sellNow.annualizationYears).toBe(holdAndRent.annualizationYears)` (both = N = 1); rename the `it` to "兩卡年化基準相同（單一前向視野）"; rewrite the describe header comment (≈L1004–1020) to state the single-forward-horizon contract.
-        - **T6** (`P3 … MED-1 companion copy`, L1066–1073): INVERT the substring assertions — `expect(copyBlob).toContain('購入至今為沉沒期間')` and `expect(copyBlob).not.toContain('兩者時間基準不同')`.
-        - **T7** (`P4 no-NaN … canonical sell-now holdingYears=0 … formula 以 — 呈現`, L1251–1261): FLIP to finite — `expect(leftAnn!.value).toBeCloseTo(-0.019932, 5)`; formula now contains `fp(-0.019932…)` not `'—'`; keep `not.toContain('NaN')`/`not.toContain('Infinity')`; update the L1254 comment to "annualizationYears=5 → finite".
-      At this point these tests FAIL (RED) because the engine still uses the backward basis.
-      Files: `src/utils/calculator.test.ts`
-      Verify: `npm test` — T1/T3/T4/T5/T6/T7 now RED (fail with messages matching the new oracles); T2 + all other tests still green.
-
-- [ ] 3. **RED: add the new engine obligation tests (design §3.4 B1/C5 invariant, §3.8 N=0 sentinel).**
-      Add two `it`s:
-        (a) **Same-forward-horizon invariant:** on an ordinary finite fixture (e.g. `oracleProperty`/`oracleScenario` with N=5, or canonicalscenario), assert `sellNow.annualizationYears === holdAndRent.annualizationYears === scenario.holdingPeriodYears`.
-        (b) **Sell-now N=0 sentinel (distinct from T1):** construct a scenario with `holdingPeriodYears = 0` (engine-only; UI min is 1) and assert `Number.isNaN(sellNow.annualizedReturn) === true` AND `sellNow.annualizationYears === 0` (guard `years<=0` fires on forward N=0). The rest of the fields stay finite.
-      These FAIL (RED) until step 4.
-      Files: `src/utils/calculator.test.ts`
-      Verify: `npm test` — the two new tests RED.
-
-- [ ] 4. **GREEN: apply A1 engine edits — annualize sell-now over forward N (design §1.2, §1.4-engine-side).**
-      In `calculator.ts` `calculateSellNow`:
-        - A1-a: change the 3rd arg of `annualizedReturnOrSentinel(initialInvestment, totalReturn, holdingYears)` from `holdingYears` → `scenario.holdingPeriodYears`.
-        - A1-b: change `const annualizationYears = holdingYears;` → `const annualizationYears = scenario.holdingPeriodYears;` and update the preceding comment to "單一前向視野（design addendum §0）：現在出售與持有出租均以未來 N 年年化。"
-        - A1-c: in the `sellNow.annualized` line `formula` string, change the exponent/caption from `^(1/${f(annualizationYears)}) − 1 = ${fp(annualizedReturn)}（以購入至今 ${f(annualizationYears)} 年計）` → `^(1/${annualizationYears}) − 1 = ${fp(annualizedReturn)}（以持有/未來 ${annualizationYears} 年計）` (integer interpolation `${annualizationYears}`, no `f()` → no stray `.0`).
-      Do NOT touch `holdingYears` usage for `remainingLoan`, `getCapitalGainsTaxRate`, or the CGT breakdown lines (those are genuinely purchase→today). Do NOT touch `sellNowTrajectory`, `pureProfit`, `netProceeds`, `totalReturn`, or `reinvestmentReturn`.
-      Files: `src/utils/calculator.ts`
-      Verify: `npm test` — step 1 pure test stays green; T1/T3/T4/T7 now green; step 3(a)/(b) now green; T5/T6 may still partially fail (depend on step 5 string). FEAT-002 three-way equality + move-together + break-even stay green (totalReturn unchanged).
-
-- [ ] 5. **GREEN: apply A2 engine edits — replace the false two-basis notes with the single-forward-horizon explanation (design §2.2 A2-a, A2-b).**
-      In `calculator.ts` `calculateSellNow`:
-        - A2-a: `sellNow.reinvestmentReturn.note` → `` `總報酬與年化均以未來 ${scenario.holdingPeriodYears} 年計（與右卡同視野）；購入至今為沉沒期間，不計入決策年化。` ``
-        - A2-b: `sellNow.annualized.note` → `` `年化指數 1/${scenario.holdingPeriodYears} 與再投資指數 ^${scenario.holdingPeriodYears} 同為未來 N 年；購入至今不計入年化（沉沒期間）。` ``
-      The new substring `購入至今為沉沒期間` is what T6 asserts; `兩者時間基準不同` must no longer appear anywhere in the LEFT engine strings.
-      Files: `src/utils/calculator.ts`
-      Verify: `npm test` — T5 and T6 now green; grep the engine output has no `兩者時間基準不同`. All of `calculator.test.ts` green.
-
-- [ ] 6. **GREEN: add the new reconciliation + anti-drift UNIT obligations if not already covered (design §3.5 B2, §3.6 B3) — unit level.**
-      Confirm existing `FEAT-002 #1` reconstruction (RIGHT total = sum of visible lines, principal/mortgage-memo excluded, to 6 dp) and the P4 `lastNumberInFormula` anti-drift probe still pass post-A1/A2; if any assertion referenced the old caption/exponent, update it to the new string with justification. (No new engine math; these are guard confirmations. The DOM-level versions of B2/B3 come in Phase 3 C2/C4.)
-      Files: `src/utils/calculator.test.ts` (only if a string assertion drifted)
-      Verify: `npm test` — all green (full file). This closes Phase 1 engine correctness.
+The **strict default-mode regression** (`toBe`, to the cent) is pinned in **step 2 (T-DP1)** at the unit layer AND re-confirmed by the untouched existing suites in **step 9**; it is called out explicitly in both.
 
 ---
 
-## Phase 2 — B4 state-lift (macro sliders → cards) + display/caption/testid changes
+- [ ] 1. Widen loan-mode types and add the two new interfaces (types only; no behavior).
+      Add a named union `export type LoanInputMode = 'program' | 'manual' | 'downPayment';`. Add `export interface DownPaymentResolved { loanAmount; downPayment; bankMax; wantLoan; capped; minDownPayment }` (all `number` except `capped: boolean`) exactly per design §4.1. Add optional `downPaymentResolved?: DownPaymentResolved` to `ScenarioData` (threaded for breakdown only; read by no arithmetic). Leave `ResolvedLoan` unchanged.
+      Files: `src/types/index.ts`
+      Verify: `npm run build` — 0 TS errors (the new fields are optional / not yet constructed, so this compiles standalone).
 
-- [ ] 7. **B4 wiring: lift macro-assumptions ownership to App; make `usePrediction` controlled for macro (design §4).**
-      - `PredictionPanel.tsx`: add two NEW props `macroAssumptions: MacroAssumptions` and `onMacroAssumptionsChange: (m: MacroAssumptions) => void` to its props type (currently only `growthContext` et al. at ≈L20–75). Thread them to `usePrediction` and to `MacroAssumptionsEditor`'s `onAssumptionChange`.
-      - `usePrediction.ts`: stop owning macro `assumptions` state (hook-local at ≈L89). Make `assumptions`/`updateAssumptions`/`resetAssumptions` operate on the controlled `macroAssumptions` prop + `onMacroAssumptionsChange` callback. Keep `scenario`/`horizon` local (chart-only). Keep the manual-mode override-injection `useEffect`, deriving from the controlled value.
-      - `App.tsx`: reuse the existing `macroAssumptions`/`setMacroAssumptions` (≈L80) already passed to `ScenarioForm` (≈L309–310); pass the same pair into `<PredictionPanel …>` (≈L357) alongside `growthContext`. `growthContext.macro` (≈L371) stays read-only; introduce NO second source of truth.
-      - Honesty constraint: manual mode must still ignore macro (sliders do not move the headline in manual mode); macro mode's cards recompute on 開始分析 (not live), consistent with existing manual-rate behavior.
-      - Scope guard: if the controlled refactor would break `usePrediction`'s own prediction-chart tests in a way that forces reshaping its public API beyond this wiring, STOP and send_message (severity warning) rather than drift into Phase-2 predictor refactor (design §3.11 scope flag). Do NOT change any predictor coefficient.
-      Files: `src/components/PredictionPanel.tsx`, `src/hooks/usePrediction.ts`, `src/App.tsx`
-      Verify: `npm run build` (0 TS errors) + `npm test` (all green, including any existing usePrediction/PredictionPanel tests). Manual: moving a CPI slider in macro mode then 開始分析 changes the RIGHT headline (DOM-asserted in Phase 3 C3).
+- [ ] 2. RED→GREEN: pure helper `resolveDownPaymentLoan` + its full unit test set.
+      **RED** — extend `src/utils/loanProgram.test.ts` with a new `describe('DOWN-PAYMENT — resolveDownPaymentLoan（design §4）')` block importing `resolveDownPaymentLoan` (does not exist yet → tests fail to import/compile; capture that failure). Test list (exact oracles from design §12/§13):
+        - **T-DP1 (AC-1, strict default-mode regression)**: assert `resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount` **`toBe(924.7)`** (strict, not `toBeCloseTo`) — pins that adding the helper does not perturb `resolveLoan` to the cent. (Existing T-A1/profile tests continue to guard the rest.)
+        - **T-DP2 (AC-2, cap path, LIVE `resolveLoan`)**: `const bankMax = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount` (assert `toBe(924.7)`), then `resolveDownPaymentLoan(1321, 200, bankMax)` → `loanAmount` `toBe(924.7)`, `downPayment` `toBe(396.3)`, `capped` `toBe(true)`, `wantLoan` `toBe(1121)`, `minDownPayment` `toBe(396.3)`. (bankMax MUST come from the live call — NFR-3.)
+        - **T-DP3 (AC-3, at/below max)**: same live `bankMax`; `resolveDownPaymentLoan(1321, 500, bankMax)` → `loanAmount` `toBe(821)`, `downPayment` `toBe(500)`, `capped` `toBe(false)`, `minDownPayment` `toBe(396.3)`.
+        - **T-DP4 (AC-4, ≥ 買價)**: `(1321, 1321, 924.7)` and `(1321, 2000, 924.7)` → `loanAmount` `toBe(0)`, `downPayment` `toBe(1321)`, `capped` `toBe(false)`.
+        - **T-DP5 (AC-5, 0/neg/NaN, bankMax ≤ price)**: `(1321, 0, 924.7)`, `(1321, -5, 924.7)`, `(1321, NaN, 924.7)` → each `loanAmount` `toBe(924.7)`, `capped` `toBe(true)`, `downPayment` `toBe(396.3)`, `minDownPayment` `toBe(396.3)`; assert `Number.isFinite` on every field.
+        - **T-DP5b (AC-5b, HIGH-1 guard, bankMax > price)**: `resolveDownPaymentLoan(1000, 0, 1200)` → `loanAmount` `toBe(1000)` (NOT 1200), `downPayment` `toBe(0)`, `capped` `toBe(false)`, `minDownPayment` `toBe(0)`. Fails if `min(wantLoan, max)` is simplified to `max`.
+        - **T-DP6 (AC-6, bankMax 0)**: `(1321, 500, 0)` → `loanAmount` `toBe(0)`, `minDownPayment` `toBe(1321)`, all finite.
+        - **T-DP7 (AC-7, 鑑價 interaction, LIVE `resolveLoan`)**: `const bmHi = resolveLoan(1321,'一般貸款',{ltvPct:70,appraisalRatioPct:100}).loanAmount`, `const bmLo = resolveLoan(1321,'一般貸款',{ltvPct:70,appraisalRatioPct:80}).loanAmount`; assert `bmLo < bmHi`; pick a fixed 頭期款 (e.g. 450) where `resolveDownPaymentLoan(1321,450,bmHi).capped === false` but `resolveDownPaymentLoan(1321,450,bmLo).capped === true`, and `minDownPayment` is larger for `bmLo`.
+        - **T-DP8 (AC-8, both end-wealths move)**: derive two `loanAmount`s from different 頭期款 via `resolveDownPaymentLoan` (e.g. inputs 200 vs 600 against a live bankMax), feed each through the existing `endWealthsFromLoan(loanAmount, resolvedLoan.blendedRate)` helper, assert `sellEW.endWealth` and `holdEW.endWealth` each differ (`not.toBeCloseTo`) between the two.
+      Run `npx vitest run src/utils/loanProgram.test.ts` and confirm the new tests FAIL (import/undefined). Record the failure output.
+      **GREEN** — add pure `export function resolveDownPaymentLoan(purchasePrice, downPaymentInput, bankMax): DownPaymentResolved` to `src/utils/loanProgram.ts` implementing design §4.2 exactly: clamp `price=max(0, finite?price:0)`, `max=max(0, finite?bankMax:0)`, `dp=min(max(0, finite?dp:0), price)`, `wantLoan=max(0, price−dp)`, `loanAmount=min(wantLoan, max)`, `capped = wantLoan > max + 1e-9`, `downPayment = price − loanAmount`, `minDownPayment = max(0, price − max)`. No division anywhere; `resolveLoan` untouched.
+      Files: `src/utils/loanProgram.test.ts`, `src/utils/loanProgram.ts`
+      Verify: `npx vitest run src/utils/loanProgram.test.ts` — all new T-DP1..T-DP8 pass and the existing file's tests still pass; `npm run build` 0 errors.
 
-- [ ] 8. **Display/caption changes in ResultsPanel driven by A1/A2 (design §1.4, §2.2 A2-c).**
-      In `ResultsPanel.tsx`:
-        - LEFT basis caption (≈L223): `（以購入至今 {sellNow.annualizationYears.toFixed(1)} 年計）` → `（以持有/未來 {sellNow.annualizationYears} 年計）` (integer; value is now `holdingPeriodYears`).
-        - LEFT rules array (≈L248): `` `年化以「購入至今 ${sellNow.annualizationYears.toFixed(1)} 年」計` `` → `` `年化以「持有/未來 ${sellNow.annualizationYears} 年」計` ``.
-        - LEFT comment (≈L232): update to "…總報酬與年化均以未來 N 年計；購入至今為沉沒期間）。"
-        - Leave the `annualizationYears < 2` short-leverage warnings (≈L226 LEFT, ≈L365 RIGHT) unchanged — now correctly triggered by short forward N.
-      The LEFT per-line `formula`/`note` strings are rendered verbatim from the engine (fixed in Phase 1) — no arithmetic in the component (anti-drift).
-      Files: `src/components/results/ResultsPanel.tsx`
-      Verify: `npm run build` 0 TS errors; `npm test` all green (component/jsdom tests if any). Manual spot-check: LEFT caption shows integer N and "持有/未來", no "購入至今".
+- [ ] 3. RED→GREEN: `App.tsx` state + 3-way engine selection + threading (NIT-2).
+      **RED** — extend `src/App.concern1.test.tsx` (or add `src/App.downpayment.test.tsx`, React render + `marketData` mocked/null) with **T-DP11 (mode-switch stale state)**: render App, drive `loan-mode-program → loan-mode-downpayment → loan-mode-manual → loan-mode-downpayment`, assert no rendered readout/end-wealth testid contains `NaN` and all money-shaped. This fails because the 頭期款 mode/selector/state do not exist yet. Run and capture failure.
+      **GREEN** — in `src/App.tsx`: import `resolveDownPaymentLoan` + `DownPaymentResolved`; widen `loanInputMode` state to `LoanInputMode`; add `const [downPaymentWan, setDownPaymentWan] = useState<number>(0);`; in `handleCalculate` replace the 2-way `financialForEngine` ternary with the 3-way block from design §7.2 (compute `downPaymentResolved` only in `downPayment` mode via `resolveDownPaymentLoan(propertyData.purchasePrice, downPaymentWan, resolvedLoan.loanAmount)`; feed `loanAmount = downPaymentResolved.loanAmount`, `loanInterestRate = resolvedLoan.blendedRate` per §4.3); add `downPaymentResolved` key to the `scenarioWithParams` object literal (value = the local, `undefined` outside downPayment mode — NIT-2); pass `downPaymentWan`, `onDownPaymentChange={setDownPaymentWan}`, widened `loanInputMode`/`onLoanInputModeChange` to `FinancialForm`; add `downPaymentWan` to the `handleCalculate` `useCallback` dependency array.
+      Files: `src/App.tsx`, `src/App.concern1.test.tsx` (or new `src/App.downpayment.test.tsx`)
+      Verify: `npx vitest run src/App.concern1.test.tsx` (and the new file) — T-DP11 passes; `npm run build` 0 errors.
 
-- [ ] 9. **Add stable `data-testid` attributes to ResultsPanel (design §5, "Allowed source change").**
-      Add these testids (none exist today), used by Phase 3 E2E/jsdom:
-      `sellnow-total`, `sellnow-annualized`, `sellnow-annualized-basis` (LEFT basis caption ≈L223), `sellnow-line-<id>` per LEFT breakdown numeric cell (e.g. `sellnow-line-netProceeds`), `hold-total`, `hold-annualized`, `hold-annualized-basis` (RIGHT basis caption ≈L362), `hold-line-<id>` per RIGHT breakdown numeric cell, `diff-annualized` (年化報酬率差 cell ≈L412), `howto-sellnow` / `howto-hold` (如何計算 expander panels carrying the `formula` strings).
-      Derive the `<id>` suffix from each `FormulaLine.id` (strip the `sellNow.`/`hold.` prefix or map consistently) so tests can target lines deterministically.
-      Files: `src/components/results/ResultsPanel.tsx`
-      Verify: `npm run build` 0 TS errors; `npm test` all green; `npm run lint` no new warnings. Confirm testids present via a quick jsdom render or by grep of the rendered component in a scratch check (then remove any scratch file).
+- [ ] 4. RED→GREEN: `FinancialForm.tsx` 3rd mode selector + 頭期款 block + widened gates (NIT-1).
+      **RED** — add component test `src/components/forms/FinancialForm.downpayment.test.tsx` (render `FinancialForm` with props incl. `purchasePrice>0`, `loanInputMode='downPayment'`, a `downPaymentWan`, spy `onLoanInputModeChange`/`onDownPaymentChange`) implementing **T-DP9 (AC-9)**: selecting `loan-mode-downpayment` fires the callback; with mode `downPayment`, `loan-downpayment-input` is visible, `loan-downpayment-readout` shows bankMax/loan/實際頭期款 using the live `resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount)` (bankMax from the form's own live `resolveLoan` — NFR-3), and a small 頭期款 renders `loan-downpayment-notice` with the EXACT copy incl. X (`bankMax.toFixed(1)`) and Y (`minDownPayment.toFixed(1)`); a large 頭期款 hides the notice. Assert the unrounded invariant `minDownPayment === price − bankMax` alongside the rounded displayed strings (MEDIUM-2). Run and capture failure.
+      **GREEN** — in `src/components/forms/FinancialForm.tsx`: widen the prop types (`loanInputMode: LoanInputMode`, `onLoanInputModeChange: (m: LoanInputMode)=>void`) and add props `downPaymentWan: number`, `onDownPaymentChange: (n: number)=>void`; add the 3rd selector button `data-testid="loan-mode-downpayment"` (left border like the 2nd, `aria-pressed`); add the `downPayment` block (rendered iff `loanInputMode === 'downPayment'`): `loan-downpayment-input` (`type=number, min=0, step=1, value={downPaymentWan || ''}, onChange → onDownPaymentChange(parseFloat||0)`), `loan-downpayment-readout` (iff `purchasePrice>0`), `loan-downpayment-notice` (iff `dp.capped`, amber, exact §6.2 copy + honesty caption §8) — all computed from a local `const dp = resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount);`. **Gate change (design §6.2, exact)**: widen ONLY the 鑑價比例 block + `loan-appraisal-note` gate from `loanInputMode === 'program'` to `(loanInputMode === 'program' || loanInputMode === 'downPayment')`; leave the LTV/利率/cap editor block and `loan-resolved-readout` on `=== 'program'` (do NOT widen). For the shared 貸款金額/利率 fields (NIT-1): in `downPayment` mode render them `disabled` showing `parseFloat(dp.loanAmount.toFixed(1))` and `parseFloat(resolved.blendedRate.toFixed(3))` with the §6.3 caption.
+      Files: `src/components/forms/FinancialForm.tsx`, `src/components/forms/FinancialForm.downpayment.test.tsx`
+      Verify: `npx vitest run src/components/forms/FinancialForm.downpayment.test.tsx` — T-DP9 passes; `npm run build` 0 errors.
 
----
+- [ ] 5. RED→GREEN: emit the engine-sourced `financial.downPaymentCap` breakdown line (NIT-3, anti-drift).
+      **RED** — add to `src/utils/calculator.test.ts` a test that builds a scenario with `downPaymentResolved` set (capped case, e.g. `{ loanAmount:924.7, downPayment:396.3, bankMax:924.7, wantLoan:1121, capped:true, minDownPayment:396.3 }`) and asserts `calculateAnalysis(...).sellNow.breakdown.lines` contains a line `id === 'financial.downPaymentCap'` whose `value === 396.3` and whose `formula` ends with `f(396.3)` (anti-drift: last number === `f(value)`); AND a `!capped`/`undefined` scenario asserts the line is ABSENT (default-mode preservation). Run and capture failure.
+      **GREEN** — in `src/utils/calculator.ts` `appendEndWealthAndMetaLines`, after the 自備款 (`financial.selfPay`) block, push the `financial.downPaymentCap` meta line per design §7.3 **only when** `scenario.downPaymentResolved?.capped === true` (value = `dp.minDownPayment`, unit `'萬'`, formula interpolated via `f(...)` ending in `f(dp.minDownPayment)`, note disclosing the blended-rate simplification + 個人信用 caveat — NIT-3). No signature change (reads `scenario.downPaymentResolved`); no arithmetic change; pushed into both cards via the existing `pushUniqueLines`.
+      Files: `src/utils/calculator.ts`, `src/utils/calculator.test.ts`
+      Verify: `npx vitest run src/utils/calculator.test.ts` — new line present when capped, absent otherwise; `npm run build` 0 errors.
 
-## Phase 3 — E2E build-out (Playwright primary; jsdom/component fallback)
+- [ ] 6. RED→GREEN: render the cap line in `ResultsPanel.tsx`.
+      **RED** — add to `src/components/results/ResultsPanel.correctness.test.tsx` a render test: given a `result` whose `sellNow.breakdown` includes a `financial.downPaymentCap` line, `line-downPaymentCap` is present with the line's formula/note; given a result without it, `line-downPaymentCap` is ABSENT (**T-DP10 / AC-10** default-mode DOM preservation). Run and capture failure.
+      **GREEN** — in `src/components/results/ResultsPanel.tsx`: add `const downPaymentCapLine = lineOf(sellNow.breakdown, 'financial.downPaymentCap');`; include it in the meta-block render guard (the `(houseTypeLine || … || selfPayLine)` condition → add `|| downPaymentCapLine`); render a `data-testid="line-downPaymentCap"` row following the exact `selfPay`/`appraisalBasis` row pattern (label + formula + optional `※ note`). Render only (no arithmetic).
+      Files: `src/components/results/ResultsPanel.tsx`, `src/components/results/ResultsPanel.correctness.test.tsx`
+      Verify: `npx vitest run src/components/results/ResultsPanel.correctness.test.tsx` — line renders when present, absent otherwise; `npm run build` 0 errors.
 
-- [ ] 10. **Create `e2e/correctness.spec.ts` with fixtures + oracles (design §5.1, §5.2 C1–C5).** Keep the existing `e2e/street-pricing.spec.ts` (3 tests) passing — do not edit it. Use `getByTestId` (no brittle text/CSS selectors). Fill the form via the app UI, press 開始分析, assert.
-      Fixtures (deterministic): use a **future purchaseDate (two days ahead)** so `holdingYears=0` and oracles are stable; annualization uses N=5.
-        - **Fixture #1 (baseline, liquidity OFF, user price blank, district not in cache → marketData=null):** purchase 1000萬 / loan 800@2.1%/30y, N=5, alt 5%, mgmt 1750/mo, rent 30000/mo (+2%/yr, 5% vacancy), priceGrowth 3%, rentGrowth 2%. Oracles: `sellnow-total` = `-0.9`萬; `hold-total` = `266.4`萬; `sellnow-annualized` = `-0.09%` (`((200−0.9000762)/200)**(1/5)−1`); `hold-annualized` = `18.45%` (`((200+266.4319)/200)**(1/5)−1`); basis captions both contain "5 年"; LEFT contains "持有/未來", NOT "購入至今"; RIGHT contains "持有".
-        - **Fixture #2 (user price set):** same + `userExpectedSellingPrice = 2300`, liquidity OFF. Oracles: `sellnow-total` = `843.6`; `hold-total` = `1410.3`; `sellnow-annualized` = `39.16%` (`((200+843.615)/200)**(1/5)−1`); `hold-annualized` = `51.77%` (`((200+1410.288)/200)**(1/5)−1`).
-      Scenarios to implement:
-        - **C1** headline totals + annualized oracles for #1 and #2 (string match on formatted values at stated dp).
-        - **C2** DOM reconciliation to the cent, both cards: read every `sellnow-line-*`/`hold-line-*`, apply sign convention (costs/tax/loan/init negative; rent/future positive; `principalRepaid` & `totalMortgagePayments` EXCLUDED on RIGHT), sum, assert equals headline `*-total` within ±0.1萬.
-        - **C3** live connectivity per control (capture both totals, change control, press 開始分析, assert the right headline moved / inert ones don't): 房價年增率↑→hold↑; 租金年增率↑→hold↑; alt↑→sellnow↑; N 5→7→both change + captions read "7 年"; user price set→both change; liquidity ON + maxDiscount>0 (district IN cache)→both↓; growthMode manual→macro→totals change; **macro CPI slider (B4):** macro mode + raise CPI + 開始分析 → hold moves; then manual mode + change CPI + 開始分析 → hold UNCHANGED and the manual-mode "macro inert" copy visible; **inflationRate (inert):** change + 開始分析 → both totals unchanged AND the "此欄目前僅供參考，未直接進入試算" label (ScenarioForm ≈L233–236) visible.
-        - **C4** transparency re-compute: expand `howto-sellnow`/`howto-hold`, read the `annualized` formula string, parse plugged-in `init`/`total`/`N`, compute `((init+total)/init)**(1/N)−1`, assert equals displayed `*-annualized` to 2 dp; repeat for one $-line (`netProceeds = price − txn − loan − tax`).
-        - **C5** same-forward-horizon: extract the integer from each basis caption, assert equal (both 5); LEFT caption not containing "購入至今".
-      Files: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity/e2e/correctness.spec.ts`
-      Verify: `npx playwright test` — `street-pricing.spec.ts` (3) + `correctness.spec.ts` (C1–C5) all pass; capture log to `.agents/tasks/`.
+- [ ] 7. GREEN check: full component/App integration still coherent (no new RED).
+      Re-run the component layer together to confirm the App→Form→Results wiring is consistent (T-DP9/T-DP10/T-DP11 pass together; the three new testids are ABSENT in default `program` mode; existing `sellnow-endwealth`/`hold-endwealth` numeric text unchanged vs a program-mode baseline — AC-10). If any App.concern1 assertion drifted, fix the wiring (not the assertion).
+      Files: (no new source; fixes only if a test reveals a wiring gap)
+      Verify: `npx vitest run src/App.concern1.test.tsx src/App.downpayment.test.tsx src/components/forms/FinancialForm.downpayment.test.tsx src/components/results/ResultsPanel.correctness.test.tsx` — all pass.
 
-- [ ] 11. **Document the jsdom/component fallback (design §5.3) and provide it if chromium cannot launch.**
-      Baseline confirms chromium runs here, so Playwright is primary. Encode the fallback so a later environment can run the SAME DOM-level assertions with vitest + `@testing-library/react`:
-        - `@testing-library/react` is NOT in `package.json` — adding it is a **conditional, pinned-exact devDependency** (flag in the implementation summary; only add if the fallback must actually run).
-        - Fallback tests render `<ResultsPanel result={calculateAnalysis(fixture)} holdingYears={5}/>` and assert C1/C5 (testids + equal basis N), C2 (sum rendered lines == headline), C4 (parse formula, recompute, equals rendered value); for C3 connectivity render twice with two `calculateAnalysis` inputs and assert the headline testid differs (or equal for inert); for B4 macro render `<App/>` and drive the slider via `fireEvent` + click 開始分析.
-      If chromium runs, leave the fallback documented (a `*.test.tsx` scaffold may be committed but skipped/guarded) and do NOT add the dependency. If it cannot run, add the pinned dep, implement the fallback, and run `npm test`.
-      Files: `.agents/tasks/` note + (conditional) `src/components/results/ResultsPanel.fallback.test.tsx`, `package.json`
-      Verify: primary `npx playwright test` green; OR (fallback path) `npm test` green with the component tests, dependency pinned-exact and flagged.
+- [ ] 8. RED→GREEN: Playwright DOM test for the 頭期款 flow.
+      **RED** — add `e2e/down-payment-mode.spec.ts` (reuse the `fillBaseline`/`setByLabel`/`num` + `Math.random` determinization helpers from `e2e/loan-basis-selfpay.spec.ts`). **T-DP12 (full flow)**: fill a valid property+financial baseline, click `loan-mode-downpayment`, enter a 頭期款 below the minimum → `loan-downpayment-notice` visible with X/Y text; click 開始分析 → `line-downPaymentCap` present in results and end-wealth testids finite (no `—`/`NaN`); then raise 頭期款 above min → notice disappears and the shown loan shrinks (relative movement, not an MCP-dependent absolute). **T-DP13 (regression)**: default program-mode flow still yields results with `loan-downpayment-input`/`loan-downpayment-notice`/`line-downPaymentCap` ABSENT. Run `npx playwright test e2e/down-payment-mode.spec.ts` and confirm failure (missing testids). Record it.
+      **GREEN** — no new source expected (steps 3–6 already provide the testids/behavior); if the e2e surfaces a gap, fix the component/wiring minimally.
+      Files: `e2e/down-payment-mode.spec.ts`
+      Verify: `npx playwright test e2e/down-payment-mode.spec.ts` — T-DP12 and T-DP13 pass.
 
----
-
-## Phase 4 — Per-iteration gate checklist (run in order every iteration; design §6)
-
-- [ ] 12. **Full gate run + log capture.** From the worktree root, in order:
-      1. `npm install` — ok (node_modules present; reinstall only if a dep was added in step 11).
-      2. `npm run build` — 0 TS errors.
-      3. `npm test` (`vitest run`) — all green: includes the §5.1 9.42% pure test, updated/inverted T1/T3/T4/T5/T6/T7, the new invariant + N=0 sentinel tests, and any reconciliation/anti-drift unit guards; the 141 baseline stay green EXCEPT the deliberately-updated T1/T3/T4/T5/T6/T7 (T2 and the L1242 finite-guard stay green unchanged).
-      4. `npm run lint` (`oxlint`) — exit 0, NO new warnings beyond the 15 pre-existing in changed files.
-      5. `npx playwright test` (or the jsdom fallback from step 11) — existing 3 e2e + new C1–C5 green; capture logs into `.agents/tasks/` (e.g. `e2e-correctness.log`).
-      6. Clean up temp artifacts (no throwaway test/scratch files; do not commit `playwright-report/` churn).
-      Commit locally on `transparency-connectivity` (never push). Use `git -C "<worktree>"`.
-      Files: n/a (verification); logs under `.agents/tasks/`
-      Verify: all five gates pass with captured evidence; working tree clean except intended changes.
+- [ ] 9. Full-suite regression gate (strict to-the-cent default preservation + baseline counts).
+      Run the whole unit/component suite, the whole e2e suite, lint, and build. Confirm: **(a)** all pre-existing unit tests still pass with identical numbers — this is the strict default-mode (`program`) and `manual`-mode to-the-cent preservation (NFR-1), reinforcing step 2's `toBe` T-DP1; **(b)** unit total = 258 baseline + the new T-DP* tests (count only rises); **(c)** e2e total = 34 baseline + the new spec (count only rises); **(d)** lint still 0 errors and warnings not above the 15 floor; **(e)** build 0 TS errors. If any pre-existing number changed, STOP — it means the new path leaked into program/manual mode; fix the leak (do not edit the baseline test).
+      Files: (none — verification only)
+      Verify: `npm run build` (0 TS errors) && `npm test` (≥258 pass, 0 fail, existing numbers unchanged) && `npx playwright test` (≥34 pass, 0 fail) && `npm run lint` (0 errors, ≤15 warnings).
 
 ---
 
-## Assumptions / notes for the implementer
-- Line numbers are design anchors verified approximately against source; if a number is off, match on the surrounding code/string in the design tables (§1.2, §1.3, §1.4, §2.2, §4, §5) — those strings are the real target.
-- NEVER weaken or delete a test to make it pass. T1/T3/T4/T5/T6/T7 are intended contract updates — each must carry an inline justification comment citing design §1.3 and the recomputed oracle. T2 and L1242 must remain unchanged and still pass.
-- Phase-2 predictor coefficient refitting is OUT OF SCOPE (design §7). B4 only wires existing macro output to the cards; change no coefficient. If tempted to change a coefficient to "make a number look right", STOP and send_message (warning).
-- If the B4 lift forces reshaping `usePrediction`'s public API beyond the controlled-macro wiring (breaking the prediction chart's own tests), STOP and send_message (warning) rather than expand scope.
+## Test-list summary (design §13 → steps)
+
+| Test | AC | Layer | Step |
+|------|----|-------|------|
+| T-DP1 strict default regression (`toBe`) | AC-1 | unit | 2 |
+| T-DP2 cap path (live `resolveLoan`) | AC-2 | unit | 2 |
+| T-DP3 at/below max | AC-3 | unit | 2 |
+| T-DP4 ≥ 買價 → loan 0 | AC-4 | unit | 2 |
+| T-DP5 0/neg/NaN, bankMax ≤ price | AC-5 | unit | 2 |
+| T-DP5b bankMax > price (load-bearing `min`) | AC-5b | unit | 2 |
+| T-DP6 bankMax 0 | AC-6 | unit | 2 |
+| T-DP7 鑑價 interaction (live `resolveLoan`) | AC-7 | unit | 2 |
+| T-DP8 both end-wealths move | AC-8 | unit | 2 |
+| T-DP9 form select/input/readout/notice | AC-9 | component | 4 |
+| T-DP10 default-mode DOM absent | AC-10 | component | 6 |
+| T-DP11 mode-switch no stale NaN | FR-8 | component | 3 |
+| T-DP12 e2e full 頭期款 flow | AC-9/FR-5 | e2e | 8 |
+| T-DP13 e2e default-mode regression | AC-10 | e2e | 8 |
+
+## New testids added (design §9)
+`loan-mode-downpayment`, `loan-downpayment-input`, `loan-downpayment-readout`, `loan-downpayment-notice`, `line-downPaymentCap`.
