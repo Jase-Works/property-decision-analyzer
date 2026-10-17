@@ -1,115 +1,74 @@
-# Design Review — Property Decision Analyzer Redesign (Spec v3, end-wealth-redesign)
+# Design Review — 貸款基準誠實化（鑑價比例）＋ 自備款/購屋雜費完整化
 
-**Reviewer**: Independent design-review subagent (fresh context, no prior-session memory)
-**Date**: 2026-10-05
-**Scope reviewed**:
-- `.kiro/specs/property-decision-analyzer/requirements.md` (v3, D1–D6 LOCKED)
-- `.kiro/specs/property-decision-analyzer/design.md` (v3)
-- `.agents/tasks/spec-update-changelog.md`
-- Source verification against the actual `end-wealth-redesign` worktree code
+- **Design under review**: `.agents/tasks/loan-basis-selfpay-design.md`
+- **Reviewer**: fresh design-review subagent (no prior-authoring context)
+- **Method**: read design in full, then verified every load-bearing claim against actual source in the `end-wealth-redesign` worktree (`src/utils/loanProgram.ts`, `src/utils/calculator.ts`, `src/App.tsx`, `src/components/forms/FinancialForm.tsx`, `src/components/results/ResultsPanel.tsx`, `src/types/index.ts`, `src/components/results/ResultsPanel.correctness.test.tsx`).
+- **Context**: This is a second-round design. It embeds a §15 loop-back claiming a prior review's 1 HIGH / 3 MEDIUM / 3 NIT are all RESOLVED. I re-verified those resolutions independently against source rather than trusting the §15 table.
 
-**Verdict**: **APPROVED** (0 HIGH, 0 MEDIUM findings; NITs only — see below)
+## Verdict
 
----
-
-## 1. Method
-
-I reviewed the spec as if it were the only thing handed to an implementer. Every structural claim the design makes about existing code (function names, signatures, line numbers, the identity it relies on, the macro/annualization state it says is "already fixed") was checked against the real source, not taken on faith. The worked numbers were recomputed independently.
+**APPROVED** — 0 HIGH, 0 MEDIUM. Two NITs below do not block. The Part B fee-treatment decision (display-only sunk cost) is EXPLICIT and SOUND, and its rationale is documented and source-grounded. The no-regression surface and a to-the-cent (engine-layer exact) regression test are accounted for in the test plan.
 
 ---
 
-## 2. Gate criteria assessment
+## Verified Assumptions (checked against source, found correct)
 
-### Criterion 1 — Symmetric SELL vs HOLD end-wealth (V1 and V2), reconcile to the cent
+1. **`resolveLoan` is the single `loanAmount` producer**, signature `(purchasePrice, program, overrides?, houseTypeProfile?)`, with `const price = Math.max(0, purchasePrice)` then `baseLoanable = (price * ltvPct)/100`. The design's §5.3 insertion point (floor between `price` clamp and `baseLoanable`) is accurate. (`loanProgram.ts` L96-L109.)
+2. **Blend top-up uses `(price * general.defaultLtvPct)/100 - cap`** today; the design's §5.3 change to `loanBase` is the correct, necessary edit (otherwise the top-up segment silently reverts to purchase price and breaks the floor). (`loanProgram.ts` L124.)
+3. **`initialInvestment = price - loanAmount`** inside `resolveLoan` and **`property.purchasePrice - financial.loanAmount`** inside both `calculateSellNow` (L358) and `calculateHoldAndRent` (L608). The "change `loanBase` once → 頭期款 → both end-wealth paths connect automatically" claim is correct: the engine arithmetic consumes `financial.loanAmount` and needs no edit.
+4. **`appendEndWealthAndMetaLines` current signature** is exactly `(sellNow, holdAndRent, sellEW, holdEW, scenario, years)` — no `property`/`purchasePrice`/standalone `price` in scope; `scenario.resolvedLoan` (local `resolved`) carries no purchase price. HIGH-1 is a real defect in the prior draft, and the fix (add explicit `purchasePrice, initialInvestment, otherCosts` params) is feasible: the call site in `calculateAnalysis` (L1034) has `property`, `financial`, and `sellNow` all in scope. (Call site confirmed at L1034, not literally L1033, but within the same local scope — immaterial.)
+5. **`pushUniqueLines` adds meta lines to BOTH cards** (`sellNow.breakdown.lines` and `holdAndRent.breakdown.lines`), and **ResultsPanel reads meta lines from the single SELL card** via `lineOf(sellNow.breakdown, 'financial.loanProgram')` etc., with an explicit in-code comment "任一卡都附相同 meta 行，取 sellNow 卡即可". NIT-1's single-card-read plan matches the established pattern; no double display.
+6. **Part B sunk-cost rationale is source-true** (the crux of the task):
+   - `sellEndWealth.endWealth = netProceeds × (1+alt%)^N` — does NOT read `initialInvestment` (L783).
+   - `holdEndWealth` V1 `endWealth = initialInvestment + totalReturn`, with `initialInvestment` reverse-derived from the identity (L826-L835) — also does not add fees.
+   - `decideRecommendation` uses `diff = holdEW.endWealth − sellEW.endWealth` (L1026), so a constant added to both sides cancels → recommendation unchanged.
+   - CAGR = `(endWealth/initialInvestment)^(1/N) − 1` (L753-L761), so folding fees into `initialInvestment` would inflate the denominator and depress both CAGRs without aiding the decision — a genuine misleading signal.
+   - Therefore display-only is "don't manufacture a false signal," not "ignore information." The identity-break and CAGR-pollution arguments in §7.1 are correct.
+7. **Precision model (MEDIUM-1)**: the cited oracles (`-0.09`, `18.45`, `843.6`, `1410.3`) exist and are asserted with `toBeCloseTo(_, 1)` for money / `toBeCloseTo(_, 2)` for percent in `ResultsPanel.correctness.test.tsx` (L89-L107). The distinction "engine-layer exact (`toBe`) vs display-layer existing tolerance" is accurate, and T-A1 correctly uses `toBe` on `resolveLoan` output for the authoritative to-the-cent claim.
+8. **`loanInputMode` exists** (`'program' | 'manual'`) in App and FinancialForm; the `program`-only conditional render of LTV/rate/cap and the resolved readout is real (`FinancialForm.tsx` L208, L261). FR-A8/§6's "manual hides appraisal input" mirrors the existing "manual hides LTV/rate/cap" exactly.
+9. **`financialForEngine` spreads `...financialData` in both modes** (`App.tsx` L258-L263), so `otherPurchaseCostsWan` reaches the engine in program AND manual mode — §7.4's "flows automatically" claim holds. In manual mode `loanAmount` is the user's manual value (not resolvedLoan), so the appraisal floor correctly has no effect there (consistent with FR-A8).
+10. **No `ResolvedLoan` object literals anywhere** — every `ResolvedLoan` is produced by `resolveLoan(...)` (tests and App alike). Adding 4 new *required* fields to `ResolvedLoan` is therefore typecheck-safe, since only `resolveLoan` (which the design updates) constructs it.
+11. **No `toHaveLength` / snapshot assertion on breakdown line arrays** exists, so appending lines when binding/costs>0 cannot break a hard line-count. Combined with the §9 "push only when deviating from default" rule, default DOM is provably unchanged. AC-2's explicit "two new testids ABSENT at default" is a sound, cheap guard.
+12. **Cap/blend/revert interaction with the floor is sound.** At ratio=100, `loanBase=price` → identical to current (algebraic no-op). At ratio<100, a lower `loanBase` shrinks both `baseLoanable` and the blend `generalLoanable`; if `generalLoanable` goes negative, `excessPart = max(0, min(excessWanted, negative)) = 0` → loan caps at `cap` (correct). It is also possible that a floor drops `baseLoanable` below `cap` so blend no longer fires — this is correct behavior, not a bug, and §5.3/FR-A3 describe it accurately.
 
-**PASS.**
+## Unverified / Wrong Assumptions
 
-- Identity `期末財富 = 頭期款(initialInvestment) + totalReturn` is stated as the invariant (design §1.1) and is **verified against the engine**: `calculateSellNow` / `calculateHoldAndRent` already produce `totalReturn`, and `annualizationYears = scenario.holdingPeriodYears` (`calculator.ts` line 357) confirms the forward-N basis the design relies on is already present (not aspirational).
-- Worked numbers recompute exactly:
-  - SELL: `394.5 × 1.05^5 = 503.5` = `321.0 + 182.5` ✓
-  - HOLD V1: `321.0 + 116.7 = 437.7`; `netRentalCF = 72.0 − 13.5 − 113.5 = −55.0`; `propertyNetAtN = 1187.1 − 51.7 − 0 − 642.6 = 492.8` ✓
-  - SELL CAGR 9.4%, HOLD CAGR 6.4% ✓
-- The 0.1 display gap (`492.8 − 55.0 = 437.8` vs headline `437.7`) is **not** an unreconciled error: design §2.2 explicitly explains the headline is the engine full-precision value, the table rows are 1-dp display values, and the test oracle is engine full precision with ≤0.1 display tolerance (§1.6 #1). This is the correct way to handle it and defuses the user's original "加不起來" complaint honestly.
-- V2 is a genuine formula (`Σ netRentalCF_y × (1+r)^(N−y)`, design §1.5), not a hand-wave: it specifies amortization-table-derived yearly interest, negative-cashflow symmetry, and a degenerate guard test (`r=0 → V2==V1`, §1.6 #2 / §8.1). The §2.2b annuity approximation is clearly fenced as手算示意-only and explicitly forbidden as shipped state (NIT-2 cross-ref in §1.5).
-
-### Criterion 2 — Corrected recommendation, absolute named threshold, two worked scenarios
-
-**PASS.**
-
-- The old bug is real and I confirmed it in code: `calculateAnalysis` line 817 `difference = holdAndRent.totalReturn - sellNow.totalReturn`, line 818 `threshold = Math.abs(sellNow.totalReturn) * 0.05`. This is exactly the asymmetric (房子+股票 vs 只有房子) comparison + relative 5% threshold that D4 replaces.
-- Replacement is symmetric end-wealth vs end-wealth with `NEUTRAL_BAND_WAN = 10` as a single named constant (design §1.7 / §4.4; AC-003.1, AC-003.5). No unfair flip: §2.4 shows all three framings and names *why* the old one is a bug (basis asymmetry), not merely that the answer differs.
-- Both worked scenarios are present and internally consistent:
-  - −2% price → `diff = 437.7 − 503.5 = −65.8 < −10` → **SELL** (fully reconciled to the cent) ✓
-  - +3% price / +1% rent → `futureSellingPrice = 1321.0 × 1.03^5 × (1−0.5882%) = 1522.4` (recomputed, matches §2.4) → directionally **HOLD** (engine-oracle for exact value, with an honest refusal to pin false precision) ✓
-- A scan test over {−2,0,1,2,3,5}% price growth is specified to prove no unfair flip (§8.1).
-
-### Criterion 3 — House-type MCP connectivity (6 types, definitions, beta, fallback)
-
-**PASS.**
-
-- 6 `main_use` types with UI definitions and beta labels on 停車空間/工業用 (AC-004.1, AC-004.6; design §4.1 `HouseTypeProfile`).
-- Type-specific counts & prices via `searchActualSales({ mainUse })` and type-specific price basis (§4.2.1–§4.2.2). The HouseUseType→`main_use` string map is verbatim (6 rows).
-- **Honest about parameter-name uncertainty**: design §4.2.1 mandates `tools/list` schema probing as the implementation's first step and forbids hard-coding an unprobed name — with a mock-asserted gate (§8.2). This is the right posture given the real `building_type`→0-rows trap.
-- Graceful fallback at every layer (AC-004.4, §4.2.3 #6–#8).
-
-### Criterion 4 — Loan-program genuine connectivity + honest sourcing
-
-**PASS (reviewed with extra scrutiny per gate instruction).**
-
-- LTV/利率/額度上限 are editable and genuinely drive the model: the §4.6 chain is explicit — LTV+cap → `loanAmount` (with blended-loan overflow) → `initialInvestment` → **both** end-wealths; 利率 → monthly payment/remaining principal/total interest → HOLD, and SELL's remaining-loan payoff. This is wired to concrete existing functions (`calculateMonthlyPayment`, `calculateRemainingPrincipal`) and reflected in the §6 connectivity matrix with four dedicated rows.
-- Applicability limits + fallback: `selfUseOnly` program + non-self-use house type → UI notice + auto-revert to 一般貸款 (AC-005.7, §4.6).
-- **Sourcing is honest, no fabricated precise figures**: each `LOAN_PROGRAM_PROFILES` default is either (a) cited to a real 財政部/台灣銀行/內政部 source with `verified:true`, or (b) `verified:false` and tagged 「待確認佔位值，以實際銀行/官方公告為準」. I specifically probed the one figure most at risk of looking fabricated — 軍公教築巢 `defaultRatePct: 2.185` — and it is `verified:false` with an inline note stating it is the upper「起」bound of the cited台灣銀行 range「2.06%~2.185% 起」, not a confirmed current rate. That is disclosed, not invented. §5.1 explicitly states no real-time underwriting API/MCP exists and forbids fabricating one.
-
-### Criterion 5 — Per-line transparency anti-drift extended to new lines
-
-**PASS.**
-
-- New `FormulaLine`s for end-wealth (SELL/HOLD, V1 and V2 variants), house type, loan program, loan blend, type-specific liquidity note, and the D6 tax-base note are tabulated in §5, all engine-sourced (local-variable interpolation, `ResultsPanel` pure-render). AC-008.1–008.5 restate the anti-drift invariant and extend it (AC-008.3). The sum-to-headline invariant (AC-008.4) is carried for both V1 and V2 with the oracle defined.
-
-### Criterion 6 — Connectivity matrix, no silently-inert control
-
-**PASS.**
-
-- §6 matrix enumerates every driver including the new ones (loan program, LTV, rate, cap, house type, V1/V2 convention) with the exact function each flows through. AC-009.1 requires every control to either drive an output or be labeled 「僅供顯示，不影響計算」, and §6 names the currently-known display-only items (MarketDataPanel liquidity percentile, market YoY).
+- None found. Every load-bearing claim (file, symbol, line, formula, and the prior-review resolutions) was checked and holds. The one minor line-number slip (call site "L1033" vs actual L1034) does not affect correctness — the required locals are in scope at the real call site.
 
 ---
 
-## 3. Verified Assumptions (checked against source, found TRUE)
+## Findings
 
-1. `getDistrictsByCity(city): string[]` exists at `src/data/taiwan-cities.ts:102`, returns `city.districts` or `[]`. ✓ (design §4.2.3 #1)
-2. `CityData.districts: string[]` at `src/types/index.ts:256/258`. ✓
-3. `searchActualSales` at `mcpClient.ts:215` sends `property_type` default `'住宅'` and `months: options?.months || 12` at line 231 — exactly as design §4.2.1 describes for the back-compat path. ✓
-4. The fairness bug is real: `calculateAnalysis` line 817 (`holdAndRent.totalReturn - sellNow.totalReturn`) + line 818 (`* 0.05` relative threshold). ✓ (design §6.1/§7.2)
-5. Forward-N annualization already in engine: `calculator.ts:357 const annualizationYears = scenario.holdingPeriodYears`. The design's claim that §6.2 is already fixed (and must not regress) is TRUE. ✓
-6. The stale/contradictory type comment the design orders fixed is real: `src/types/index.ts:197` `SellNowResult.annualizationYears` still reads「現在出售＝購入至今的實際持有年數」, contradicting the forward-N basis. design §7.2 mandates correcting it. ✓
-7. `fetchDistrictCounts` uses city-level `aggregateSalesByDistrict`, memo key `configId|city|rocYear` (no `main_use`) — so D5's claim that a *new* per-district, `main_use`-keyed function is genuinely required is TRUE, not redundant. ✓
-8. Helpers `rocToTransactionYearRange` (`liquidity.ts:71`), `computeLiquidityScore` (`:94`), `discountPctFromScore` (`:126`) all exist; counts path already uses `transaction_year_range`, never `year_range`. ✓
-9. Worked numbers recomputed independently: SELL 503.5 / CAGR 9.4%, HOLD V1 437.7 / CAGR 6.4%, −2% diff −65.8 → SELL, +3% futureSellingPrice 1522.4 → HOLD. ✓
-10. Dangling reference handled: the planning doc `spec-redesign-plan-2026-10-05.md` named in the step prompt does **not** exist in this worktree, but the spec itself (requirements §6, final bullet) already caught this, removed the dangling citation, and relocated the authoritative worked numbers to `design.md §2`. ✓
+### NIT-1 — `initialInvestment` param passed to `appendEndWealthAndMetaLines` must be the SELL card's value, and the design should name that invariant to prevent a HOLD/SELL mismatch.
+**Where**: §7.3 / §9 updated signature — `initialInvestment` param = "頭期款（= sellNow.initialInvestment）".
+**Why it's only a NIT**: both cards' `initialInvestment` equal `purchasePrice − loanAmount` in the default/engine path, so they coincide today. But `holdEndWealth` *reverse-derives* its `initialInvestment` from the V1 identity (L826-L835), which can differ from `sellNow.initialInvestment` under some conventions/edge inputs. The `selfPay` line is then pushed (via `pushUniqueLines`) into *both* card breakdowns while being computed from the SELL value only. Since ResultsPanel reads it from the SELL card (NIT-1 of the design), this is consistent — but the design should state the invariant so an implementer doesn't later source `initialInvestment` from `holdEW.initialInvestment`.
+**Concrete fix**: In §9, annotate the param as `initialInvestment: number // MUST be sellNow.initialInvestment (= purchasePrice − loanAmount); do NOT use holdEW.initialInvestment` and add one assertion to T-B1 that `selfPay.value === sellNow.initialInvestment + otherCosts` (not `holdEndWealth.initialInvestment + otherCosts`).
 
-## 4. Unverified / Wrong Assumptions
-
-None found. The one path I could not verify at runtime — the live FUNRAISE `search_actual_sales` input-schema parameter name (`main_use` vs alternatives) — the design does not assert as fact; it explicitly flags it as 待探測 and gates it behind a `tools/list` probe (§4.2.1, §8.2). That is the correct treatment of an unverifiable external contract, so it is not a wrong assumption.
+### NIT-2 — Add an explicit "no new required-field breakage" note / typecheck expectation for `ResolvedLoan`.
+**Where**: §5.2 (ResolvedLoan telemetry) / §12 test plan / NFR-5.
+**Why it's only a NIT**: I verified there are no `ResolvedLoan` object literals, so the 4 new required fields are safe. But the design presents them as plain additions without stating *why* making them required (not optional) is safe. A future contributor adding a hand-built `ResolvedLoan` literal in a test would hit a non-obvious typecheck error.
+**Concrete fix**: Add one line to §5.2: "These 4 fields are safe as *required* because `resolveLoan` is the sole constructor of `ResolvedLoan` (verified: no object literals in `src/`); if any test later needs a literal, extend via `resolveLoan(...)` not a hand-built object." Optionally keep `tsc` 0-error (NFR-5) as the guard already covers this.
 
 ---
 
-## 5. Findings
+## Coverage of the task's required verification points
 
-All findings are NIT (non-blocking). None affect the verdict.
+**Part A**
+- 鑑價比例 default 100% reproduces current numbers to the cent: YES — AC-0/T-A1 use `toBe` on `resolveLoan` output (engine-layer exact), which is the correct authoritative test given `min(price,price)=price` is an algebraic no-op. ✓
+- `min(appraisal, price)×LTV` applied BEFORE LTV: YES — `loanBase = min(appraisalValue, price)` then `baseLoanable = loanBase×LTV` (§5.3), floor precedes LTV. ✓
+- Correct interaction with cap / 額度上限 / blend / applicability-revert: YES — floor only changes the LTV multiplicand; cap/blend/revert run on the floored `baseLoanable`; blend top-up also switched to `loanBase` (necessary, verified). Guarded edges sound. ✓ (T-A3/T-A4 cover.)
+- Threads to loanAmount → 頭期款 → initialInvestment → BOTH SELL and HOLD end-wealth: YES — engine consumes `financial.loanAmount`; both paths use `purchasePrice − loanAmount`; AC-A3/T-A6 assert both paths move. ✓
+- ratio=0 / very-low guarded: YES — `[0,100]` closed domain; `0`→loan 0, `initialInvestment===price` (strict); `NaN/undefined/non-finite`→100 (no-op); negative→0; `0.0001`→finite. AC-A4/T-A5/E-A3 pin exact mappings. ✓
+- Appraisal label honest + labeled as user assumption: YES — L1 (honest, program-mode only per NIT-3), L2 (USER ASSUMPTION caption). ✓
 
-### NIT-1 — 軍公教築巢 default rate carries a defensible-but-fragile precise value
-`LOAN_PROGRAM_PROFILES['軍公教築巢'].defaultRatePct = 2.185` is the upper「起」bound of a cited range and is correctly `verified:false` with an explanatory note. This is honest and passes criterion 4. **Suggested (optional) fix**: at implementation, consider surfacing the full range「2.06%~2.185%」in the editable field's helper text rather than a single pinned default, so users do not anchor on the upper bound. Not required for approval.
+**Part B**
+- Fee-treatment decision EXPLICIT and SOUND: YES — display-only; 自備款=頭期款+雜費 defined; fees excluded from forward sell-vs-hold with a source-grounded sunk-cost rationale (identity-break + CAGR-denominator pollution). No silent double-count, no hidden sunk cost. The "doesn't answer historical payback" limitation is honestly disclosed (§7.1 代價段, L3, §13). ✓
 
-### NIT-2 — V2 annuity approximation must not survive into shipped code
-Design §1.5 and §2.2b already forbid the equal-annuity approximation (`netRentalCF_y ≈ total/N`) as a shipped state and require amortization-table-derived `yearlyNetRentalCF[]`. This is correctly specified; flagging only so the implementer/QA keep the §8.1 "D1 — V2 逐年複利" test as the gate that enforces it (assert against a per-year array, not an annuity shortcut).
-
-### NIT-3 — Known display-only controls should be re-audited at build time
-§6 lists MarketDataPanel liquidity percentile and market YoY as the current display-only items. Since D3/D5 add type-specific readouts, the implementer should re-run the AC-009.1 silent-failure sweep after wiring house type, to confirm no *new* control (e.g., a beta-type readout) ends up inert without a label. Spec already requires this; noted for execution discipline.
-
----
-
-## 6. Conclusion
-
-The spec is internally consistent, every structural claim about the existing codebase that I checked is true, the worked numbers reconcile independently (to the cent for the −2% scenario, directionally with an honest engine-oracle for the +3%/+1% scenario), the fairness bug and its fix are precisely located and symmetric, and the data-source honesty bar (cite-or-mark-placeholder) is met with no fabricated-looking figures. All six gate criteria pass with zero HIGH/MEDIUM findings.
-
-**Verdict: APPROVED.**
+**No-regression surface**
+- end-wealth identity (V1 `endWealth===initialInvestment+totalReturn`): preserved (fees not folded in). ✓
+- recommendation + NEUTRAL_BAND_WAN: unchanged (constant cancels in diff). ✓ (AC-B2.)
+- house-type typed-liquidity: T-A8 smoke test (typed-liquidity × ratio=80 → finite). ✓
+- loan-program / V1/V2: existing blend/convention lines unaffected; new lines gated. ✓
+- transparency anti-drift extended to new lines: AC-D1/T-D1 assert formula-last-number == `f(line.value)`. ✓
+- liquidity-OFF baseline / no-NaN: NFR-2 + guards + E-A3. ✓
+- to-the-cent regression test: AC-0 / T-A1 (`toBe`). ✓

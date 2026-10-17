@@ -4,35 +4,21 @@
     {
       "id": "NIT-1",
       "severity": "NIT",
-      "criterion": 4,
-      "title": "軍公教築巢 default rate 2.185% is upper-bound of a cited range",
-      "detail": "LOAN_PROGRAM_PROFILES['軍公教築巢'].defaultRatePct = 2.185 is the upper '起' bound of the cited 台灣銀行 range 2.06%~2.185%, correctly marked verified:false with an explanatory note. Honest and passes criterion 4. Optional: surface the full range in editable helper text rather than pinning the upper bound so users do not anchor on it.",
+      "title": "initialInvestment param must be sellNow.initialInvestment; name the invariant to avoid a HOLD/SELL mismatch",
+      "where": "§7.3 / §9 updated appendEndWealthAndMetaLines signature",
+      "detail": "holdEndWealth reverse-derives its own initialInvestment from the V1 identity (calculator.ts L826-L835), which can diverge from sellNow.initialInvestment under some conventions/edge inputs. The selfPay line is pushed into both card breakdowns but computed from the SELL value; ResultsPanel reads it from the SELL card, so it is consistent today. State the invariant so an implementer does not later source initialInvestment from holdEW.initialInvestment.",
+      "fix": "Annotate the param as 'initialInvestment MUST be sellNow.initialInvestment (= purchasePrice - loanAmount), not holdEW.initialInvestment' and assert selfPay.value === sellNow.initialInvestment + otherCosts in T-B1.",
       "blocking": false
     },
     {
       "id": "NIT-2",
       "severity": "NIT",
-      "criterion": 1,
-      "title": "V2 equal-annuity approximation must not ship",
-      "detail": "Design §1.5/§2.2b already forbid the netRentalCF_y ≈ total/N approximation as a shipped state and require amortization-table-derived yearlyNetRentalCF[]. Keep the §8.1 'D1 — V2 逐年複利' test asserting against a per-year array (not an annuity shortcut) as the enforcing gate.",
-      "blocking": false
-    },
-    {
-      "id": "NIT-3",
-      "severity": "NIT",
-      "criterion": 6,
-      "title": "Re-audit display-only controls after wiring house type",
-      "detail": "§6 lists current display-only items (MarketDataPanel liquidity percentile, market YoY). After D3/D5 add type-specific readouts, re-run the AC-009.1 silent-failure sweep to confirm no new control (e.g. beta-type readout) is inert without a label. Already required by spec; noted for execution discipline.",
+      "title": "Note why the 4 new required ResolvedLoan fields are typecheck-safe",
+      "where": "§5.2 ResolvedLoan telemetry / NFR-5",
+      "detail": "Verified there are no ResolvedLoan object literals in src/ (every ResolvedLoan is produced by resolveLoan), so adding 4 required fields is safe. The design does not state this, so a future contributor hand-building a ResolvedLoan literal in a test would hit a non-obvious typecheck error.",
+      "fix": "Add one line to §5.2 stating resolveLoan is the sole constructor (no literals in src/, verified) and that any future need should extend via resolveLoan(...), with tsc 0-error (NFR-5) as the guard.",
       "blocking": false
     }
   ],
-  "criteria": {
-    "1_symmetric_endwealth_V1_V2_reconcile": "PASS",
-    "2_corrected_recommendation_absolute_threshold_two_scenarios": "PASS",
-    "3_housetype_mcp_connectivity": "PASS",
-    "4_loanprogram_genuine_connectivity_honest_sourcing": "PASS",
-    "5_perline_transparency_antidrift": "PASS",
-    "6_connectivity_matrix_no_inert_control": "PASS"
-  },
   "reviewDoc": "/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign/.agents/tasks/design-review.md"
 }
