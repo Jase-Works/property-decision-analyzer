@@ -2468,3 +2468,105 @@ describe('FEAT-003 layer-3 — 綜合建議 + 非翻轉紅燈 WARNING（決策 #
     }
   })
 })
+
+// ===========================================================================
+// 甲案（display-only 拆解）：純獲利 → 房價損益 + 收回已繳出去的房貸
+//   - 誠實標籤，不改任何計算結果；
+//   - 嚴格恆等式：priceGainLoss + equityRecovery === pureProfit（to the cent）；
+//   - headline（totalReturn / 年化 / 期末財富）與拆解前 byte-identical；
+//   - elapsedInterestPaid 由既有攤還純函數導出（memo），非杜撰。
+// ===========================================================================
+describe('甲案：現在出售「純獲利」誠實拆解（display-only，嚴格對帳）', () => {
+  // 帶真實已持有年數（elapsedYearsOverride=5）的 fixture：剩餘貸款會攤還、
+  // 故 equityRecovery（本金回收）與 elapsedInterestPaid 皆為正。
+  const elapsedProperty: PropertyData = { ...canonicalProperty, purchasePrice: 1321 }
+  const elapsedFinancial: FinancialData = {
+    ...canonicalFinancial,
+    loanAmount: 1000,
+    loanInterestRate: 2.1,
+    loanTerm: 21,
+  }
+  const elapsedScenario: ScenarioData = {
+    ...canonicalScenario,
+    holdingPeriodYears: 5,
+    alternativeInvestmentReturn: 5,
+    elapsedYearsOverride: 5,
+    userExpectedSellingPrice: 1317.1 / 0.997, // 毛價，使折價後 ≈ 1317.1（對齊調查報告數字）
+    liquidity: {
+      discountPct: 0.3,
+      discountFactor: 0.997,
+      signalCount: 10,
+      basisLabel: '測試',
+    } as unknown as LiquidityResolved,
+  }
+
+  it('恆等式：房價損益 + 收回已繳出去的房貸 === 純獲利（canonical，到分）', () => {
+    const r = calculateSellNow(canonicalProperty, canonicalFinancial, canonicalScenario, null)
+    expect(r.priceGainLoss + r.equityRecovery).toBeCloseTo(r.pureProfit, 10)
+  })
+
+  it('恆等式：房價損益 + 收回已繳出去的房貸 === 純獲利（真實已持有 5 年，到分）', () => {
+    const r = calculateSellNow(elapsedProperty, elapsedFinancial, elapsedScenario, null)
+    expect(r.priceGainLoss + r.equityRecovery).toBeCloseTo(r.pureProfit, 10)
+  })
+
+  it('房價損益 = 預估售價 − 購入價（房子本身小虧的情境為負值）', () => {
+    const r = calculateSellNow(elapsedProperty, elapsedFinancial, elapsedScenario, null)
+    expect(r.priceGainLoss).toBeCloseTo(r.estimatedSellingPrice - elapsedProperty.purchasePrice, 10)
+    // 售價 ≈ 1317.1 < 買價 1321 → 房價損益為負（小虧），與使用者直覺一致。
+    expect(r.priceGainLoss).toBeLessThan(0)
+  })
+
+  it('收回已繳出去的房貸（equityRecovery）在有攤還時為正，且幾乎等於已還本金淨回收', () => {
+    const r = calculateSellNow(elapsedProperty, elapsedFinancial, elapsedScenario, null)
+    expect(r.equityRecovery).toBeGreaterThan(0)
+    // 定義殘差：equityRecovery === pureProfit − priceGainLoss。
+    expect(r.equityRecovery).toBeCloseTo(r.pureProfit - r.priceGainLoss, 10)
+  })
+
+  it('elapsedInterestPaid 由攤還導出（memo）：月付×已持有月數 − 已還本金；持有 5 年時 > 0', () => {
+    const r = calculateSellNow(elapsedProperty, elapsedFinancial, elapsedScenario, null)
+    const monthly = calculateMonthlyPayment(
+      elapsedFinancial.loanAmount,
+      elapsedFinancial.loanInterestRate,
+      elapsedFinancial.loanTerm,
+    )
+    const principalRepaid = elapsedFinancial.loanAmount - r.remainingLoan
+    const expectedInterest = monthly * 5 * 12 - principalRepaid
+    expect(r.elapsedInterestPaid).toBeCloseTo(expectedInterest, 6)
+    expect(r.elapsedInterestPaid).toBeGreaterThan(0)
+  })
+
+  it('canonical（holdingYears=0，無過去繳款）：elapsedInterestPaid === 0（不杜撰數字）', () => {
+    const r = calculateSellNow(canonicalProperty, canonicalFinancial, canonicalScenario, null)
+    expect(r.elapsedInterestPaid).toBe(0)
+  })
+
+  it('breakdown 含 priceGainLoss / equityRecovery 兩行，且 value == 結果欄位（anti-drift）', () => {
+    const r = calculateSellNow(elapsedProperty, elapsedFinancial, elapsedScenario, null)
+    const get = (id: string) => r.breakdown.lines.find((l) => l.id === id)!
+    expect(get('sellNow.priceGainLoss').label).toBe('房價損益')
+    expect(get('sellNow.priceGainLoss').value).toBeCloseTo(r.priceGainLoss, 10)
+    expect(get('sellNow.equityRecovery').label).toBe('收回已繳出去的房貸')
+    expect(get('sellNow.equityRecovery').value).toBeCloseTo(r.equityRecovery, 10)
+    // memo：含「僅本金部分可回收；已繳利息…不會回收」誠實註記。
+    expect(get('sellNow.equityRecovery').note).toMatch(/僅本金部分可回收/)
+    expect(get('sellNow.equityRecovery').note).toMatch(/已繳利息/)
+    // 兩行 value 加總 === 純獲利行 value（引擎層對帳）。
+    expect(get('sellNow.priceGainLoss').value + get('sellNow.equityRecovery').value).toBeCloseTo(
+      get('sellNow.pureProfit').value,
+      10,
+    )
+  })
+
+  it('REGRESSION：加入拆解後 headline 不變（totalReturn / 年化 / pureProfit / reinvestment byte-identical）', () => {
+    // 以「拆解前的等價計算」重建 pureProfit（淨收入 − 初始投入），確認引擎 pureProfit 未被動到；
+    // 並確認 totalReturn === pureProfit + reinvestmentReturn（原恆等式）。
+    const r = calculateSellNow(elapsedProperty, elapsedFinancial, elapsedScenario, null)
+    expect(r.pureProfit).toBeCloseTo(r.netProceeds - r.initialInvestment, 10)
+    expect(r.totalReturn).toBeCloseTo(r.pureProfit + r.reinvestmentReturn, 10)
+    // sellEndWealth 恆等式（初始投入 + 總報酬）不受拆解影響。
+    const ew = sellEndWealth(r, elapsedScenario.alternativeInvestmentReturn, elapsedScenario.holdingPeriodYears)
+    expect(ew.endWealth).toBeCloseTo(r.initialInvestment + r.totalReturn, 6)
+  })
+})

@@ -144,6 +144,39 @@ test.describe('Correctness E2E — DOM 一致性（design addendum §5.2 C2/C3/C
     expect(net).toBeCloseTo(price + txn + loan + tax, 1);
   });
 
+  // -------------------------------------------------------------
+  // 甲案（display-only rename）— 現在出售卡顯示「房價損益」+「收回已繳出去的房貸」，
+  //   不再出現舊的單一「純獲利」行；兩拆解行相加對帳到「總報酬 − 變現投入股市」。
+  // -------------------------------------------------------------
+  test('甲案 現在出售卡顯示 房價損益 + 收回已繳出去的房貸（非舊「純獲利」行），兩項相加對帳到 headline', async ({ page }) => {
+    await fillBaseline(page);
+    await calculate(page);
+
+    // 兩條新的誠實行存在並可見。
+    const priceEl = page.getByTestId('sellnow-line-priceGainLoss');
+    const equityEl = page.getByTestId('sellnow-line-equityRecovery');
+    await expect(priceEl).toBeVisible();
+    await expect(equityEl).toBeVisible();
+
+    // 可見標籤文字：「房價損益」「收回已繳出去的房貸」。
+    await expect(page.getByText('房價損益', { exact: true })).toBeVisible();
+    await expect(page.getByText('收回已繳出去的房貸', { exact: true })).toBeVisible();
+
+    // 舊的單一「純獲利」可見行（testid）已不存在於現在出售卡。
+    await expect(page.getByTestId('sellnow-line-pureProfit')).toHaveCount(0);
+
+    // 誠實 memo：只有本金可回收、已繳利息不會回收。
+    await expect(page.getByTestId('sellnow-equityRecovery-memo')).toContainText('僅本金部分可回收');
+    await expect(page.getByTestId('sellnow-equityRecovery-memo')).toContainText('已繳利息');
+
+    // 對帳：房價損益 + 收回已繳出去的房貸 + 變現投入股市 = 總報酬（±0.1 萬）。
+    const priceGain = money((await priceEl.textContent())!);
+    const equity = money((await equityEl.textContent())!);
+    const reinvest = money((await page.getByTestId('sellnow-line-reinvestmentReturn').textContent())!);
+    const total = money((await page.getByTestId('sellnow-total').textContent())!);
+    expect(Math.abs(priceGain + equity + reinvest - total)).toBeLessThanOrEqual(0.1 + 1e-9);
+  });
+
   test('C2 右卡 DOM 對帳：可見回報/成本行加總 = hold-total（排除 principal/mortgage-memo，±0.1 萬）', async ({ page }) => {
     await fillBaseline(page);
     await calculate(page);

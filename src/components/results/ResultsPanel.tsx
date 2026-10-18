@@ -408,19 +408,44 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
               <span className="text-gray-600">初始投入（頭期款）</span>
               <span className="font-medium text-red-600" data-testid="sellnow-line-initialInvestment">-{formatMoney(sellNow.initialInvestment)} 萬</span>
             </div>
-            {/* D3：把左卡報酬恆等式的中間項顯性化，使可見行能逐步對帳到總報酬：
-                淨收入 − 初始投入 = 純獲利；純獲利 + 變現投入股市 = 總報酬。
-                兩個數值一律讀引擎結果（sellNow.pureProfit / sellNow.reinvestmentReturn），
-                元件不做任何算術（anti-drift）。 */}
+            {/* 甲案（display-only）：把原本單一「純獲利」行拆成兩條誠實項目——
+                「房價損益」（房子本身漲跌）＋「收回已繳出去的房貸」（本金淨值回收）。
+                兩條數值一律讀引擎結果（sellNow.priceGainLoss / sellNow.equityRecovery），
+                元件不做任何算術（anti-drift）；兩者相加恆等於引擎 pureProfit，故
+                下方總報酬（純獲利＋變現投入股市）與年化、期末財富 byte-identical 不變。
+                淨收入 − 初始投入 = 純獲利 = 房價損益 + 收回已繳出去的房貸；
+                純獲利 + 變現投入股市 = 總報酬。 */}
             <div className="flex justify-between items-start">
               <span className="text-gray-600 flex items-center gap-1">
-                純獲利
-                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.pureProfit')} />
+                房價損益
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.priceGainLoss')} />
               </span>
-              <span className={`font-medium ${sellNow.pureProfit >= 0 ? 'text-gray-900' : 'text-red-600'}`} data-testid="sellnow-line-pureProfit">
-                {sellNow.pureProfit >= 0 ? '+' : ''}{formatMoney(sellNow.pureProfit)} 萬
+              <span className={`font-medium ${sellNow.priceGainLoss >= 0 ? 'text-gray-900' : 'text-red-600'}`} data-testid="sellnow-line-priceGainLoss">
+                {sellNow.priceGainLoss >= 0 ? '+' : ''}{formatMoney(sellNow.priceGainLoss)} 萬
               </span>
             </div>
+            <div className="flex justify-between items-start">
+              <span className="text-gray-600 flex items-center gap-1">
+                收回已繳出去的房貸
+                <LineInfo line={lineOf(sellNow.breakdown, 'sellNow.equityRecovery')} />
+              </span>
+              <span className={`font-medium ${sellNow.equityRecovery >= 0 ? 'text-gray-900' : 'text-red-600'}`} data-testid="sellnow-line-equityRecovery">
+                {sellNow.equityRecovery >= 0 ? '+' : ''}{formatMoney(sellNow.equityRecovery)} 萬
+              </span>
+            </div>
+            {/* 誠實 caption（甲案）：只有本金部分可回收；已繳利息（資金成本）不會回收。
+                若引擎能由攤還導出「購入至今已繳利息」（elapsedInterestPaid > 0）則顯示數字，
+                否則維持質性描述（不杜撰數字）。 */}
+            <p className="text-[10px] text-gray-400 -mt-1" data-testid="sellnow-equityRecovery-memo">
+              {sellNow.elapsedInterestPaid > 0
+                ? `僅本金部分可回收；已繳利息（資金成本）不會回收。購入至今已繳利息 ≈ ${formatMoney(sellNow.elapsedInterestPaid)} 萬（沉沒成本，不計入）。`
+                : '僅本金部分可回收；已繳利息（資金成本，沉沒成本）不會回收。'}
+            </p>
+            {/* 沉沒成本框架註記（與 KEEP 卡一致）：過去已繳房貸為沉沒成本，不計入「從今天往前看」
+                的前瞻比較；兩卡皆採同一前向視野。 */}
+            <p className="text-[10px] text-gray-400 -mt-1" data-testid="sellnow-sunkcost-note">
+              購入至今已繳房貸為沉沒成本，不計入前向比較（與右卡同一前向視野）。
+            </p>
             <div className="flex justify-between items-start">
               <span className="text-gray-600 flex items-center gap-1">
                 變現投入股市（年報酬 {alternativeInvestmentReturn}%，{holdingYears} 年）

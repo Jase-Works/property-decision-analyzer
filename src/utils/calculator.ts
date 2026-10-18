@@ -455,8 +455,33 @@ export function calculateSellNow(
   // 初始投入（頭期款）= 購入總價 - 貸款金額
   const initialInvestment = property.purchasePrice - financial.loanAmount;
   
-  // 純獲利 = 淨收入 - 初始投入
+  // 純獲利 = 淨收入 - 初始投入（引擎沿用；為 headline/年化/圖表的唯一來源，絕不改動）。
   const pureProfit = netProceeds - initialInvestment;
+
+  // 誠實拆解（display-only；甲案）：把「純獲利」拆成兩條使用者看得懂的誠實項目——
+  //   1) 房價損益 = 預估售價 − 購入價（房子本身的漲跌；多半是小額，甚至小虧）。
+  //   2) 收回已繳出去的房貸 = pureProfit − 房價損益（＝過去已還本金以「剩餘貸款變少」
+  //      形式回到口袋的淨值回收殘差）。
+  // 兩者相加「恆等於」pureProfit（priceGainLoss + equityRecovery === pureProfit，to the cent），
+  // 故 headline（總報酬/期末財富/年化/建議）byte-identical 不變。此處無任何新財務邏輯，
+  // 僅對既有 pureProfit 做可逆的加減拆分（anti-drift：equityRecovery 由殘差定義，保證對帳）。
+  const priceGainLoss = estimatedSellingPrice - property.purchasePrice;
+  const equityRecovery = pureProfit - priceGainLoss;
+
+  // 購入至今累計已繳「利息」（memo 用；沉沒成本）。由既有攤還純函數導出，非杜撰：
+  //   已還本金(過去) = 原始貸款 − 今日剩餘本金
+  //   累計已繳房貸(過去) = 月付 × 已持有月數
+  //   已繳利息(過去) = 累計已繳房貸 − 已還本金
+  // 守衛：holdingYears<=0（尚未持有/未來購入日）→ 無過去繳款 → 0（不杜撰數字）。
+  const elapsedMonthlyPayment = calculateMonthlyPayment(
+    financial.loanAmount,
+    financial.loanInterestRate,
+    financial.loanTerm
+  );
+  const principalRepaidOverElapsed = financial.loanAmount - remainingLoan;
+  const elapsedInterestPaid = holdingYears > 0
+    ? Math.max(0, elapsedMonthlyPayment * holdingYears * 12 - principalRepaidOverElapsed)
+    : 0;
   
   // 再投資報酬 + 總報酬：透過共用的 sellNowTrajectory 計算，
   // 在設定的持有期末（scenario.holdingPeriodYears）用 alternativeInvestmentReturn 複利。
@@ -534,12 +559,34 @@ export function calculateSellNow(
       unit: '萬',
       formula: `購入價 ${f(property.purchasePrice)} − 貸款 ${f(financial.loanAmount)} = ${f(initialInvestment)}`,
     },
+    // 純獲利（引擎內部對帳行；保留供恆等式 pureProfit + reinvestment = totalReturn 與既有測試）。
     {
       id: 'sellNow.pureProfit',
       label: '純獲利',
       value: pureProfit,
       unit: '萬',
       formula: `淨收入 ${f(netProceeds)} − 初始投入 ${f(initialInvestment)} = ${f(pureProfit)}`,
+    },
+    // 誠實拆解行（甲案；display-only）：房價損益 ＋ 收回已繳出去的房貸 = 純獲利（to the cent）。
+    {
+      id: 'sellNow.priceGainLoss',
+      label: '房價損益',
+      value: priceGainLoss,
+      unit: '萬',
+      formula: `預估售價 ${f(estimatedSellingPrice)} − 購入價 ${f(property.purchasePrice)} = ${f(priceGainLoss)}`,
+      note: '房子本身的漲跌（買賣價差）；多半為小額，甚至小虧。',
+    },
+    {
+      id: 'sellNow.equityRecovery',
+      label: '收回已繳出去的房貸',
+      value: equityRecovery,
+      unit: '萬',
+      formula: `純獲利 ${f(pureProfit)} − 房價損益 ${f(priceGainLoss)} = ${f(equityRecovery)}`,
+      // 誠實 memo：只有本金部分可回收；已繳利息（資金成本）不會回收。
+      // holdingYears>0 且可導出利息 → 補上利息數字；否則維持質性描述（不杜撰）。
+      note: elapsedInterestPaid > 0
+        ? `僅本金部分可回收；已繳利息（資金成本）不會回收。購入至今已繳利息 ≈ ${f(elapsedInterestPaid)} 萬（沉沒成本，不計入）。`
+        : '僅本金部分可回收；已繳利息（資金成本，沉沒成本）不會回收。',
     },
     {
       id: 'sellNow.reinvestmentReturn',
@@ -576,6 +623,9 @@ export function calculateSellNow(
     netProceeds,
     initialInvestment,
     pureProfit,
+    priceGainLoss,
+    equityRecovery,
+    elapsedInterestPaid,
     reinvestmentReturn,
     totalReturn,
     annualizedReturn,

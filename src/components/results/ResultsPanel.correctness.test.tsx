@@ -224,26 +224,61 @@ describe('股市報酬率：變現投入股市 line + 左卡對帳 + 連通 + �
   const posScenario: ScenarioData = { ...baseScenario, userExpectedSellingPrice: 2300 }
 
   // ---------------------------------------------------------------
-  // D3 — 新增可見行：變現投入股市 / 純獲利，數值 == 引擎結果（anti-drift）
+  // D3 — 新增可見行：變現投入股市 / 房價損益 + 收回已繳出去的房貸（anti-drift）
+  //
+  // JUSTIFICATION（甲案 display-only rename）：原測試斷言單一「純獲利」行（testid
+  // sellnow-line-pureProfit）。依使用者確認的甲案，左卡「純獲利」改為兩條誠實行
+  // 「房價損益」（sellnow-line-priceGainLoss）＋「收回已繳出去的房貸」
+  // （sellnow-line-equityRecovery）。本測試改為斷言這兩條行的顯示值 == 引擎
+  // sellNow.priceGainLoss / sellNow.equityRecovery，並驗證兩者相加 == 引擎 pureProfit
+  // （顯示 1 dp）。純屬標籤/呈現改動，引擎 pureProfit 本身未變（headline 不受影響，
+  // 另由 D2 oracle 與引擎 REGRESSION 測試鎖定）。
   // ---------------------------------------------------------------
-  it('D3 變現投入股市 + 純獲利 兩行存在，且顯示值 == 引擎 sellNow.reinvestmentReturn / pureProfit（1 dp）', () => {
+  it('D3 變現投入股市 + 房價損益 + 收回已繳出去的房貸 三行存在，顯示值 == 引擎（1 dp）；且兩拆解行相加 == 純獲利', () => {
     const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
     render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     const reinvestEl = screen.getByTestId('sellnow-line-reinvestmentReturn')
-    const pureEl = screen.getByTestId('sellnow-line-pureProfit')
+    const priceEl = screen.getByTestId('sellnow-line-priceGainLoss')
+    const equityEl = screen.getByTestId('sellnow-line-equityRecovery')
     expect(reinvestEl).toBeTruthy()
-    expect(pureEl).toBeTruthy()
+    expect(priceEl).toBeTruthy()
+    expect(equityEl).toBeTruthy()
 
     // 顯示值逐字來自引擎（1 dp 捨入後比對）。
     expect(parseMoney(reinvestEl.textContent!)).toBeCloseTo(
       parseFloat(result.sellNow.reinvestmentReturn.toFixed(1)),
       1,
     )
-    expect(parseMoney(pureEl.textContent!)).toBeCloseTo(
+    expect(parseMoney(priceEl.textContent!)).toBeCloseTo(
+      parseFloat(result.sellNow.priceGainLoss.toFixed(1)),
+      1,
+    )
+    expect(parseMoney(equityEl.textContent!)).toBeCloseTo(
+      parseFloat(result.sellNow.equityRecovery.toFixed(1)),
+      1,
+    )
+
+    // 兩拆解行相加 == 引擎 pureProfit（1 dp；display-only 拆解可逆還原）。
+    expect(parseMoney(priceEl.textContent!) + parseMoney(equityEl.textContent!)).toBeCloseTo(
       parseFloat(result.sellNow.pureProfit.toFixed(1)),
       1,
     )
+
+    // 舊的「純獲利」可見行已不再出現在左卡（改為兩條誠實行）。
+    expect(screen.queryByTestId('sellnow-line-pureProfit')).toBeNull()
+  })
+
+  // ---------------------------------------------------------------
+  // 甲案 — 誠實 memo 與沉沒成本註記存在（display-only）
+  // ---------------------------------------------------------------
+  it('甲案 收回已繳出去的房貸 memo 含「僅本金部分可回收；已繳利息…不會回收」，且有沉沒成本註記', () => {
+    const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    const memo = screen.getByTestId('sellnow-equityRecovery-memo')
+    expect(memo.textContent).toMatch(/僅本金部分可回收/)
+    expect(memo.textContent).toMatch(/已繳利息/)
+    expect(screen.getByTestId('sellnow-sunkcost-note').textContent).toMatch(/沉沒成本/)
   })
 
   // ---------------------------------------------------------------
@@ -258,23 +293,28 @@ describe('股市報酬率：變現投入股市 line + 左卡對帳 + 連通 + �
   })
 
   // ---------------------------------------------------------------
-  // D3 — 左卡 DOM 對帳到分：含「變現投入股市」行後，淨收入−初始投入=純獲利；
-  //      純獲利+變現投入股市=總報酬。
+  // D3 — 左卡 DOM 對帳到分（甲案拆解）：淨收入−初始投入 = 房價損益+收回已繳出去的房貸（=純獲利）；
+  //      (房價損益+收回已繳出去的房貸)+變現投入股市 = 總報酬。
+  //
+  // JUSTIFICATION（甲案 display-only rename）：原測試以 sellnow-line-pureProfit 作為中間項對帳。
+  // 該行已拆成「房價損益 + 收回已繳出去的房貸」，兩者相加 == 原 pureProfit，故對帳鏈改用
+  // 兩行之和取代單一 pureProfit 行；對帳到 headline（±0.1 萬）的邏輯與數值完全不變。
   // ---------------------------------------------------------------
-  it('D3 左卡 DOM 對帳（含變現投入股市行）：淨收入−初始投入=純獲利；純獲利+變現投入股市=總報酬（±0.1 萬）', () => {
+  it('D3 左卡 DOM 對帳（甲案拆解）：淨收入−初始投入 = 房價損益+收回已繳；兩項+變現投入股市 = 總報酬（±0.1 萬）', () => {
     const result = calculateAnalysis(baseProperty, baseFinancial, posScenario, null)
     render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
 
     const net = parseMoney(screen.getByTestId('sellnow-line-netProceeds').textContent!)
     const init = parseMoney(screen.getByTestId('sellnow-line-initialInvestment').textContent!) // 顯示為負
-    const pure = parseMoney(screen.getByTestId('sellnow-line-pureProfit').textContent!)
+    const price = parseMoney(screen.getByTestId('sellnow-line-priceGainLoss').textContent!)
+    const equity = parseMoney(screen.getByTestId('sellnow-line-equityRecovery').textContent!)
     const reinvest = parseMoney(screen.getByTestId('sellnow-line-reinvestmentReturn').textContent!)
     const total = parseMoney(screen.getByTestId('sellnow-total').textContent!)
 
-    // 淨收入 − 初始投入 = 純獲利（init 顯示字串已帶負號 → 直接相加）。
-    expect(net + init).toBeCloseTo(pure, 1)
-    // 純獲利 + 變現投入股市 = 總報酬（左卡逐步對帳到 headline）。
-    expect(pure + reinvest).toBeCloseTo(total, 1)
+    // 淨收入 − 初始投入 = 純獲利 = 房價損益 + 收回已繳出去的房貸（init 顯示字串已帶負號 → 直接相加）。
+    expect(net + init).toBeCloseTo(price + equity, 1)
+    // (房價損益 + 收回已繳出去的房貸) + 變現投入股市 = 總報酬（左卡逐步對帳到 headline）。
+    expect(price + equity + reinvest).toBeCloseTo(total, 1)
   })
 
   // ---------------------------------------------------------------

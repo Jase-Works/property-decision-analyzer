@@ -470,7 +470,13 @@ export interface SellNowResult {
   capitalGainsTax: number;           // 房地合一稅（萬元）
   netProceeds: number;               // 淨收入（萬元）= 賣房後拿到的現金
   initialInvestment: number;         // 初始投入（萬元）= 購入總價 - 貸款金額（即頭期款）
-  pureProfit: number;                // 純獲利（萬元）= 淨收入 - 初始投入
+  pureProfit: number;                // 純獲利（萬元）= 淨收入 - 初始投入（引擎沿用；UI 以下列兩項誠實拆解呈現）
+  // 誠實拆解（display-only；甲案）：把 pureProfit 拆成「房價損益」+「收回已繳出去的房貸」，
+  // 兩者相加恆等於 pureProfit（to the cent）。純屬呈現層拆解，無任何新財務邏輯、不影響任何
+  // headline（總報酬 / 期末財富 / 年化 / 建議）。
+  priceGainLoss: number;             // 房價損益（萬元）= 預估售價 − 購入價（房子本身的漲跌；多為小額）
+  equityRecovery: number;            // 收回已繳出去的房貸（萬元）= pureProfit − priceGainLoss（本金淨值回收殘差）
+  elapsedInterestPaid: number;       // 購入至今累計已繳「利息」（萬元；沉沒成本，memo 用）= 月付×已持有月數 − 已還本金；無法取得時為 0
   reinvestmentReturn: number;        // 再投資報酬（萬元）
   totalReturn: number;               // 總報酬（萬元）= 純獲利 + 再投資報酬
   annualizedReturn: number;          // 年化報酬率（%）
