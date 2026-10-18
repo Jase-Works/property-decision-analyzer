@@ -1,0 +1,7 @@
+{
+  "task_id": "task-sellkeep-redesign",
+  "task_description": "Comprehensive sell-vs-keep redesign of property-decision-analyzer per spec 2.1.0 (8 locked decisions): LOAN MODEL core fix (original purchase -> today's remaining balance driving BOTH cards; equityBasis = 買價 − 原始銀行貸款; remove 成屋/預售屋 new-purchase down-payment contamination), monetized per-line FACTORS (維修/出租所得稅/inflation-via-macro-CPI/liquidity noSignal), 3-layer OUTPUT (financial end-wealth reconcile + minimal liquidity scorecard + financial-winner recommendation with non-flipping red-light warning), and the D-FIXES (stale state, growth-source display, single-source 月供). TDD, MCP mocked in unit tests, keep existing 285 vitest + 36 playwright green.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}

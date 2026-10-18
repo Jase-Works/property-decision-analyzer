@@ -3,6 +3,16 @@ import { test, expect, type Page } from '@playwright/test';
 /**
  * e2e/correctness.spec.ts — 全 UI 正確性 E2E（design addendum §5.2 C2/C3/C4/C5）
  *
+ * FEAT-004 D-FIXES 契約影響評估（JUSTIFICATION）：
+ *   三項 D-FIX 皆為「附加、非破壞」變更，未改動本檔任何既有 DOM 契約，故本檔不需修改：
+ *     - FR-FIX-2（result-stale-banner）：新增元素；本檔每個連通測試改輸入後都呼叫 calculate()
+ *       重算（clear stale），sellnow-total / hold-total / *-endwealth 等 testid 與數值斷言不變。
+ *     - FR-FIX-3（房價/租金年增率於 macro 模式 disabled + 「由模型推導」徽章）：本檔所有
+ *       setByLabel('房價年增率'/'租金年增率') 皆在 manual 模式（預設，欄位仍可編輯）；
+ *       唯一的 macro 測試（C3 macro CPI slider）改用 CPI slider 而非年增率欄，故不受 disabled 影響。
+ *     - FR-FIX-4（預估月供單一來源 estimated-monthly-payment）：僅新增 testid，不改本檔斷言。
+ *   以上經整組 e2e 綠燈驗證（36 pass）確認無契約位移。
+ *
  * 關於數值 oracle（C1）的分工說明（誠實記錄哪一層實際執行）：
  *   實際 App 的 useMarketData 對「未快取區域」以 Math.random() 產生 fallback 房價
  *   （generateFallbackMarketData），因此透過完整 UI「無法」重現 design 的 engine-pinned

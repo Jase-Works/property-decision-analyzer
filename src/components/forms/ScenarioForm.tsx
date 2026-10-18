@@ -220,55 +220,91 @@ export function ScenarioForm({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* 房價年增率 */}
+            {/* 房價年增率（FR-FIX-3）：macro 模式顯示 resolveGrowthRates(macro) 推得值並 disabled，附
+                「由模型推導」徽章——消除「畫面顯示手調 −2% 卻以模型 7% 計算」的矛盾；manual 模式恢復
+                顯示 data 手調值且可編輯。顯示值為 single source（與引擎 resolveGrowthRates 同函數）。 */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 房價年增率（%）
-                {marketData?.priceYoYChange !== undefined && (
+                {resolvedGrowth ? (
                   <span
-                    className="ml-2 text-xs font-normal text-blue-600"
-                    title="此 YoY 為系統假設值（非實價登錄真實年增率），僅供預帶參考"
+                    className="ml-2 text-xs font-normal text-indigo-600"
+                    data-testid="growth-source-badge-price"
+                    title="macro 模式：房價年增率由總體情境假設模型推導（what-if，非預測）"
                   >
-                    假設值: {formatYoY(marketData.priceYoYChange)} YoY
+                    由模型推導（情境假設）
                   </span>
+                ) : (
+                  marketData?.priceYoYChange !== undefined && (
+                    <span
+                      className="ml-2 text-xs font-normal text-blue-600"
+                      title="此 YoY 為系統假設值（非實價登錄真實年增率），僅供預帶參考"
+                    >
+                      假設值: {formatYoY(marketData.priceYoYChange)} YoY
+                    </span>
+                  )
                 )}
               </label>
               <input
                 type="number"
-                value={data.priceGrowthRate ?? ''}
+                value={
+                  resolvedGrowth
+                    ? parseFloat(resolvedGrowth.priceGrowthRate.toFixed(1))
+                    : (data.priceGrowthRate ?? '')
+                }
                 onChange={(e) => handleChange('priceGrowthRate', parseFloat(e.target.value) || 0)}
+                disabled={!!resolvedGrowth}
                 placeholder="例如：3"
                 step="0.1"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
               />
               <p className="text-xs text-gray-500 mt-1">
-                近十年平均約 2-5%，可正可負
+                {resolvedGrowth
+                  ? '由總體情境假設模型推導；切回「我自己輸入」可手動調整'
+                  : '近十年平均約 2-5%，可正可負'}
               </p>
             </div>
 
-            {/* 租金年增率 */}
+            {/* 租金年增率（FR-FIX-3）：同房價年增率——macro 模式顯示模型推得值並 disabled + 徽章。 */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 租金年增率（%）
-                {marketData?.rentYoYChange !== undefined && (
+                {resolvedGrowth ? (
                   <span
-                    className="ml-2 text-xs font-normal text-green-600"
-                    title="此 YoY 為系統假設值（非真實租金年增率），僅供預帶參考"
+                    className="ml-2 text-xs font-normal text-indigo-600"
+                    data-testid="growth-source-badge-rent"
+                    title="macro 模式：租金年增率由總體情境假設模型推導（what-if，非預測）"
                   >
-                    假設值: {formatYoY(marketData.rentYoYChange)} YoY
+                    由模型推導（情境假設）
                   </span>
+                ) : (
+                  marketData?.rentYoYChange !== undefined && (
+                    <span
+                      className="ml-2 text-xs font-normal text-green-600"
+                      title="此 YoY 為系統假設值（非真實租金年增率），僅供預帶參考"
+                    >
+                      假設值: {formatYoY(marketData.rentYoYChange)} YoY
+                    </span>
+                  )
                 )}
               </label>
               <input
                 type="number"
-                value={data.rentGrowthRate ?? ''}
+                value={
+                  resolvedGrowth
+                    ? parseFloat(resolvedGrowth.rentGrowthRate.toFixed(1))
+                    : (data.rentGrowthRate ?? '')
+                }
                 onChange={(e) => handleChange('rentGrowthRate', parseFloat(e.target.value) || 0)}
+                disabled={!!resolvedGrowth}
                 placeholder="例如：2"
                 step="0.1"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
               />
               <p className="text-xs text-gray-500 mt-1">
-                近十年平均約 1-3%
+                {resolvedGrowth
+                  ? '由總體情境假設模型推導；切回「我自己輸入」可手動調整'
+                  : '近十年平均約 1-3%'}
               </p>
             </div>
 

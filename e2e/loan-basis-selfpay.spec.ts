@@ -1,4 +1,12 @@
 /**
+ * FEAT-004 D-FIXES 契約影響評估（JUSTIFICATION）：
+ *   FEAT-004 的三項 D-FIX 皆為「附加、非破壞」變更，未改動本檔任何既有 DOM 契約，故本檔不需修改：
+ *     - FR-FIX-2（結果過期橫幅 result-stale-banner）：新增元素；本檔於每次改動輸入後都重新 analyze()
+ *       （clearing stale），結果卡 testid 與可見性不變。
+ *     - FR-FIX-3（房價/租金年增率於 macro 模式 disabled + 徽章）：本檔不切 macro、不填該兩欄，不受影響。
+ *     - FR-FIX-4（預估月供單一來源 estimated-monthly-payment）：僅新增 testid，不改本檔斷言的任何行。
+ *   以上經整組 e2e 綠燈驗證（36 pass）確認無契約位移。
+ *
  * e2e/loan-basis-selfpay.spec.ts — Part A（鑑價基準）+ Part B（自備款/雜費）DOM 契約（design §12.3）
  *
  * 誠實分工（沿用 correctness.spec.ts / house-type-liquidity.spec.ts 的策略）：

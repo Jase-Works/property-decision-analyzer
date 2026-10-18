@@ -599,17 +599,28 @@ export function FinancialForm({
             </div>
           </div>
           
-          {/* 月供試算 */}
-          {data.loanAmount > 0 && data.loanInterestRate > 0 && data.loanTerm > 0 && (
-            <div className="mt-2 p-3 bg-gray-50 rounded-lg">
-              <p className="text-sm text-gray-600">
-                預估月供：
-                <span className="font-semibold text-gray-900 ml-1">
-                  {calculateMonthlyPayment(data.loanAmount, data.loanInterestRate, data.loanTerm).toLocaleString()} 元
-                </span>
-              </p>
-            </div>
-          )}
+          {/* 月供試算（FR-FIX-4 單一來源）：program 模式一律由 displayResolved.loanAmount(=L0) /
+              blendedRate 計算，與上方「貸款金額」「貸款利率」兩欄同源；manual 模式讀使用者直接輸入的
+              data.loanAmount / loanInterestRate。避免 program 模式顯示 L0=700 卻以 data 的 0/2.1 算月供的矛盾。 */}
+          {(() => {
+            const mpLoanAmount =
+              loanInputMode === 'program' ? displayResolved.loanAmount : data.loanAmount;
+            const mpRate =
+              loanInputMode === 'program' ? displayResolved.blendedRate : data.loanInterestRate;
+            return mpLoanAmount > 0 && mpRate > 0 && data.loanTerm > 0 ? (
+              <div className="mt-2 p-3 bg-gray-50 rounded-lg">
+                <p className="text-sm text-gray-600">
+                  預估月供：
+                  <span
+                    className="font-semibold text-gray-900 ml-1"
+                    data-testid="estimated-monthly-payment"
+                  >
+                    {calculateMonthlyPayment(mpLoanAmount, mpRate, data.loanTerm).toLocaleString()} 元
+                  </span>
+                </p>
+              </div>
+            ) : null;
+          })()}
 
           {/* 其他購屋雜費（Part B；design §7.4）：仲介費/代書費/契稅等。預設 0。
               DISPLAY-ONLY 沉沒成本——僅用於呈現「自備款 = 頭期款 + 雜費」，不進前瞻比較。 */}

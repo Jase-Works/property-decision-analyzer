@@ -1,4 +1,12 @@
 /**
+ * FEAT-004 D-FIXES 契約影響評估（JUSTIFICATION）：
+ *   FEAT-004 的三項 D-FIX 皆為「附加、非破壞」變更，未改動本檔任何既有 DOM 契約，故本檔不需修改：
+ *     - FR-FIX-2（result-stale-banner）：新增元素；本檔改動輸入後都以 analyze() 重算（clear stale），
+ *       sellnow/hold-endwealth 與 line-presaleFunding 等 testid 與可見性/反污染斷言皆不變。
+ *     - FR-FIX-3（macro 模式年增率 disabled）：本檔不切 macro、不填年增率欄，不受影響。
+ *     - FR-FIX-4（estimated-monthly-payment）：僅新增 testid，不改本檔斷言。
+ *   以上經整組 e2e 綠燈驗證（36 pass）確認無契約位移。
+ *
  * e2e/down-payment-mode.spec.ts — 既有房屋「甲案」貸款模型 DOM 契約（record-only；design §2/§13）
  *
  * JUSTIFICATION（行為合法變更 — FEAT-001 污染移除）：

@@ -3,7 +3,7 @@
  * 幫助使用者分析「現在出售」vs「持有出租」哪個更划算
  */
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Home, Calculator, Settings, Info } from 'lucide-react';
 import { PropertyForm } from './components/forms/PropertyForm';
 import { FinancialForm } from './components/forms/FinancialForm';
@@ -123,6 +123,11 @@ function App() {
   const [appraisalRatioPct, setAppraisalRatioPct] = useState<number>(100);
   const [idleCashConvention, setIdleCashConvention] = useState<IdleCashConvention>('nominal');
   const [result, setResult] = useState<AnalysisResult | null>(null);
+  // FR-FIX-2 結果過期（stale）：結果卡渲染後，若任一引擎輸入變更但尚未重新「開始分析」，標記過期並
+  // 於結果區顯示「輸入已變更，請重新分析」。保證表單貸款基準與結果卡貸款基準永不在無提示下不一致。
+  const [resultIsStale, setResultIsStale] = useState(false);
+  // 最後一次成功分析時的引擎輸入簽章（FR-FIX-2 偵測變更用；見下方 effect）。
+  const lastComputedSignatureRef = useRef<string | null>(null);
   const [showMcpConfig, setShowMcpConfig] = useState(false);
   const [mcpConfigId, setMcpConfigId] = useState(() => 
     localStorage.getItem('funraise_mcp_config_id') || 
@@ -239,6 +244,73 @@ function App() {
     [marketData, propertyData.area]
   );
 
+  // FR-FIX-2 引擎輸入簽章：涵蓋 handleCalculate 實際消費的所有引擎輸入（與其依賴陣列對齊）。
+  // 任一值變更 → 簽章改變 → 若結果已存在則標記過期。selfPawn 為 record-only（不入引擎）故不納入。
+  const engineInputSignature = useMemo(() => {
+    // macroAssumptions 可能被 PredictionPanel（結果渲染後才掛載）寫回 price/rentGrowthRateOverride
+    // ——那是「預測圖表 manual 同步」用，鏡射 scenarioData 的手調值，對引擎卡片計算無獨立影響
+    // （manual 模式 resolveGrowthRates 忽略 macro；macro 模式該 effect 會清掉 override）。故自簽章
+    // 剔除此兩個預測專用欄位，避免 PredictionPanel 掛載造成的 macroAssumptions 變動被誤判為過期。
+    const {
+      priceGrowthRateOverride: _po,
+      rentGrowthRateOverride: _ro,
+      ...macroForSignature
+    } = macroAssumptions;
+    void _po;
+    void _ro;
+    return JSON.stringify([
+        propertyData,
+        financialData,
+        scenarioData,
+        effectiveLiquidity,
+        userExpectedSellingPrice ?? null,
+        growthMode,
+        macroForSignature,
+        houseType,
+        loanProgram,
+        loanOverrides,
+        loanInputMode,
+        houseStatus,
+        downPaymentWan,
+        originalBankLoanWan ?? null,
+        elapsedYearsWan,
+        idleCashConvention,
+        appraisalRatioPct,
+      ]);
+    },
+    [
+      propertyData,
+      financialData,
+      scenarioData,
+      effectiveLiquidity,
+      userExpectedSellingPrice,
+      growthMode,
+      macroAssumptions,
+      houseType,
+      loanProgram,
+      loanOverrides,
+      loanInputMode,
+      houseStatus,
+      downPaymentWan,
+      originalBankLoanWan,
+      elapsedYearsWan,
+      idleCashConvention,
+      appraisalRatioPct,
+    ],
+  );
+
+  // FR-FIX-2 過期偵測：有結果時，若目前引擎輸入簽章 ≠ 最後一次分析時的簽章 → 標記過期。
+  // 以簽章比對（而非 raw effect over inputs）避免「分析當下那一輪」誤判為過期，且涵蓋所有引擎輸入。
+  useEffect(() => {
+    if (!result) return;
+    if (
+      lastComputedSignatureRef.current !== null &&
+      engineInputSignature !== lastComputedSignatureRef.current
+    ) {
+      setResultIsStale(true);
+    }
+  }, [engineInputSignature, result]);
+
   // 執行分析計算
   const handleCalculate = useCallback(() => {
     // 驗證必填欄位
@@ -346,9 +418,12 @@ function App() {
       marketData
     );
     setResult(analysisResult);
+    // FR-FIX-2：記錄本次分析的引擎輸入簽章並清除過期旗標 → 結果卡與表單貸款基準即時同步。
+    lastComputedSignatureRef.current = engineInputSignature;
+    setResultIsStale(false);
   // 註：selfPayWan 為 record-only（僅 FinancialForm 的一致性提示用），不被 handleCalculate 的引擎輸入讀取，
   // 故不列入依賴陣列（避免 oxlint unnecessary-dependency 警告，維持 baseline 警告數）。
-  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, houseStatus, downPaymentWan, originalBankLoanWan, elapsedYearsWan, idleCashConvention, appraisalRatioPct]);
+  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, houseStatus, downPaymentWan, originalBankLoanWan, elapsedYearsWan, idleCashConvention, appraisalRatioPct, engineInputSignature]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -505,7 +580,32 @@ function App() {
         {result && (
           <div className="mt-8 space-y-6">
             <h2 className="text-2xl font-bold text-gray-900">📊 分析結果</h2>
-            
+
+            {/* FR-FIX-2 結果過期橫幅：輸入在分析後變更但尚未重算 → 提示結果卡可能與目前輸入不一致，
+                請重新「開始分析」。按鈕直接觸發 handleCalculate 重算並清除過期狀態。 */}
+            {resultIsStale && (
+              <div
+                data-testid="result-stale-banner"
+                role="alert"
+                className="flex items-center justify-between gap-3 p-4 bg-amber-50 border border-amber-300 rounded-xl"
+              >
+                <div className="flex items-start gap-2 text-sm text-amber-800">
+                  <Info className="w-5 h-5 flex-shrink-0 mt-0.5 text-amber-600" />
+                  <span>
+                    <strong>輸入已變更，請重新分析</strong>
+                    ：下方結果卡以上次「開始分析」時的輸入計算，可能與目前表單（含貸款基準）不一致。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCalculate}
+                  className="shrink-0 px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors"
+                >
+                  重新分析
+                </button>
+              </div>
+            )}
+
             <ResultsPanel
               result={result}
               holdingYears={scenarioData.holdingPeriodYears}
