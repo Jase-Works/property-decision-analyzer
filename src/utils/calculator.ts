@@ -16,6 +16,8 @@ import type {
   CardBreakdown,
   EndWealthResult,
   IdleCashConvention,
+  ExistingHomeLoanInput,
+  ExistingHomeLoanResolved,
 } from '../types';
 import { resolveExpectedSellingPrice } from './liquidity';
 
@@ -159,6 +161,40 @@ export function calculateRemainingPrincipal(
 }
 
 /**
+ * 既有房屋原始購屋貸款情境核心解析（甲案；design §2 / FEAT-001）。
+ *
+ * sell-vs-keep 的唯一貸款情境：由「當初怎麼買」（買價、原始銀行貸款 L0、利率、年限、
+ * 已持有年數）攤還出今日剩餘本金與 N 年後剩餘本金，同驅兩卡；equityBasis = 買價 − L0
+ * 為兩卡初始投入的唯一來源。新購頭期款（成屋自備款 / 預售頭期款）為 record-only，
+ * 絕不進入本函數的攤還母數（污染路徑在結構上消失）。
+ *
+ * 計算：
+ *   remainingToday = calculateRemainingPrincipal(L0, ratePct, termYears, elapsedYears)
+ *   remainingAtN   = calculateRemainingPrincipal(L0, ratePct, termYears, elapsedYears + N)
+ *   equityBasis    = purchasePrice − L0
+ *   monthlyPayment = calculateMonthlyPayment(L0, ratePct, termYears)
+ *
+ * 邊界守衛（design §2.4；皆委派既有純函數，保證有限、無 NaN/Infinity）：
+ *   - L0 <= 0 或 termYears <= 0 → remaining* = 0、monthlyPayment = 0。
+ *   - elapsedYears >= termYears → remaining* = 0（已清償）。
+ *   - ratePct = 0（m=0）→ 線性攤還。
+ *   - equityBasis 可為負（L0 > 買價）；不 clamp（design §5 單一來源，誠實呈現）。
+ *   - N 非有限 → 視為 0（remainingAtN 退回 remainingToday）。
+ */
+export function resolveExistingHomeLoan(
+  input: ExistingHomeLoanInput
+): ExistingHomeLoanResolved {
+  const { purchasePrice, originalBankLoan, ratePct, termYears, elapsedYears, N } = input;
+  const e = Number.isFinite(elapsedYears) ? Math.max(0, elapsedYears) : 0;
+  const n = Number.isFinite(N) ? Math.max(0, N) : 0;
+  const remainingToday = calculateRemainingPrincipal(originalBankLoan, ratePct, termYears, e);
+  const remainingAtN = calculateRemainingPrincipal(originalBankLoan, ratePct, termYears, e + n);
+  const equityBasis = purchasePrice - originalBankLoan;
+  const monthlyPayment = calculateMonthlyPayment(originalBankLoan, ratePct, termYears);
+  return { remainingToday, remainingAtN, equityBasis, monthlyPayment };
+}
+
+/**
  * 計算持有年數（從購入日到現在）
  */
 export function calculateHoldingYears(purchaseDate: string): number {
@@ -169,6 +205,21 @@ export function calculateHoldingYears(purchaseDate: string): number {
   const diffYears = (now.getTime() - purchase.getTime()) / (1000 * 60 * 60 * 24 * 365);
   
   return Math.max(0, diffYears);
+}
+
+/**
+ * 解析「已持有年數」（elapsedYears）的單一來源（FEAT-001 / design §2）。
+ *
+ * 優先序：scenario.elapsedYearsOverride（有限 → clamp ≥0）> calculateHoldingYears(purchaseDate)。
+ * 讓既有房屋攤還與稅率級距可由使用者明確輸入的「已持有年數」驅動、與執行時刻無關；
+ * 未提供覆寫時完全退回既有 purchaseDate 行為（既有 oracle 不受影響）。
+ */
+function resolveElapsedYears(property: PropertyData, scenario: ScenarioData): number {
+  const override = scenario.elapsedYearsOverride;
+  if (override !== undefined && Number.isFinite(override)) {
+    return Math.max(0, override);
+  }
+  return calculateHoldingYears(property.purchaseDate);
 }
 
 /**
@@ -334,8 +385,8 @@ export function calculateSellNow(
   // 交易成本
   const transactionCosts = calculateTransactionCosts(estimatedSellingPrice);
   
-  // 剩餘貸款（基於從購入到現在的實際持有年數）
-  const holdingYears = calculateHoldingYears(property.purchaseDate);
+  // 剩餘貸款（基於「已持有年數」；FEAT-001：優先 scenario.elapsedYearsOverride，否則由 purchaseDate 推得）
+  const holdingYears = resolveElapsedYears(property, scenario);
   const remainingLoan = calculateRemainingPrincipal(
     financial.loanAmount,
     financial.loanInterestRate,
@@ -503,8 +554,8 @@ export function calculateHoldAndRent(
   const annualHoldingCosts = calculateAnnualHoldingCosts(financial);
   const totalHoldingCosts = annualHoldingCosts * years;
 
-  // 持有至今年數（供逐年利息的攤還表基準）
-  const currentHoldingYears = calculateHoldingYears(property.purchaseDate);
+  // 持有至今年數（供逐年利息的攤還表基準；FEAT-001：優先 scenario.elapsedYearsOverride）
+  const currentHoldingYears = resolveElapsedYears(property, scenario);
 
   // 計算累計租金收入（考慮年增率）＋逐年淨租金現金流（design §1.5；供 holdEndWealth V2）。
   //   逐年淨租金 CF_y = 有效年租_y − 年持有成本 − 第 y 年利息。

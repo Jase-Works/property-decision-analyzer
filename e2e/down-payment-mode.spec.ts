@@ -1,18 +1,21 @@
 /**
- * e2e/down-payment-mode.spec.ts — 房屋狀態（成屋/預售屋）貸款模型 DOM 契約（design §13 / T-P15/T-P16）
+ * e2e/down-payment-mode.spec.ts — 既有房屋「甲案」貸款模型 DOM 契約（record-only；design §2/§13）
  *
- * 取代舊的「頭期款第三輸入模式」e2e（舊模型 loan=min(買價−頭期款, 買價×LTV) 已廢止；
- * 見 summary「被取代的測試」）。
+ * JUSTIFICATION（行為合法變更 — FEAT-001 污染移除）：
+ *   舊 T-P15 斷言「輸入頭期款 → 貸款母數 = 買價 − 頭期款 → 銀行貸款縮小（相對 movement）」，
+ *   其語意正是 FEAT-001 要消滅的污染（新購頭期款改寫貸款母數/銀行貸款）。甲案定案（design §2.1/§2.3）：
+ *   既有房屋唯一貸款情境由「原始銀行貸款 L0」驅動；成屋/預售屋的 頭期款/自備款 僅 record-only，
+ *   不進攤還母數、不改寫 equityBasis = 買價 − L0。故本檔改為驗證 record-only + 反污染 DOM 契約。
  *
  * 誠實分工（沿用 loan-basis-selfpay.spec.ts 策略）：
  *   e2e 無 live FUNRAISE（MCP proxy 不可達）→ 市場價走 App fallback（Math.random 決定性化）。
  *   因此只驗 DOM 契約與相對 movement，不斷言 MCP 依賴的絕對值：
  *     - 切到預售屋 → loan-downpayment-input 可見；輸入頭期款 → loan-presale-readout 顯示
- *       貸款母數/銀行貸款/自備款/總現金 4 個欄位（皆有限，無 NaN）；分析後 line-presaleFunding
- *       出現、end-wealth 有限。
- *     - 頭期款增加 → 貸款母數縮小 → 顯示的銀行貸款縮小（相對 movement）。
- *     - 預設成屋模式：loan-downpayment-input / loan-presale-readout / line-presaleFunding 皆 ABSENT。
- *   引擎層數值 oracle（321→700/300/621 等）由 unit/component 層證明。
+ *       原始資金結構（頭期款/自備款/原始銀行貸款/已投入權益），皆有限、無 NaN；分析後
+ *       line-presaleFunding 出現、end-wealth 有限。
+ *     - 反污染：改記錄用頭期款 → sellnow/hold 期末財富「不變」（頭期款不再驅動貸款母數）。
+ *     - 預設成屋：loan-downpayment-input / loan-presale-readout / line-presaleFunding 皆 ABSENT。
+ *   引擎層數值 oracle（699.054 / equityBasis 200 等）由 unit/component 層證明。
  */
 import { test, expect, type Page } from '@playwright/test';
 
@@ -57,26 +60,24 @@ async function analyze(page: Page) {
 }
 
 test.describe('房屋狀態（成屋/預售屋）DOM 契約（design §13）', () => {
-  // --- T-P15：完整流程（切預售屋 → 頭期款 → readout 4 數字 + line-presaleFunding + end-wealth 有限） ---
-  test('T-P15 預售屋：頭期款 321 → readout 4 欄位有限；分析後 line-presaleFunding 出現、end-wealth 有限；頭期款升到 700 → 顯示貸款縮小', async ({ page }) => {
+  // --- T-P15：record-only 原始資金結構 readout + 反污染（改頭期款 → 期末財富不變） ---
+  test('T-P15 預售屋：頭期款記錄 readout 原始資金結構（有限）；分析後 line-presaleFunding 出現、end-wealth 有限；改頭期款 → 期末財富不變（反污染）', async ({ page }) => {
     await fillBaseline(page);
 
     // 切到預售屋 → input 可見。
     await page.getByTestId('house-status-presale').click();
     await expect(page.getByTestId('loan-downpayment-input')).toBeVisible();
 
-    // 頭期款 321 → readout 顯示 貸款母數/銀行貸款/自備款/總現金，皆有限。
+    // 頭期款 321（record-only）→ readout 顯示原始資金結構，皆有限、無 NaN。
     await page.getByTestId('loan-downpayment-input').fill('321');
-    const readoutLow = page.getByTestId('loan-presale-readout');
-    await expect(readoutLow).toBeVisible();
-    await expect(readoutLow).toContainText('貸款母數');
-    await expect(readoutLow).toContainText('銀行貸款');
-    await expect(readoutLow).toContainText('自備款');
-    await expect(readoutLow).toContainText('今日總現金');
-    const readoutLowText = (await readoutLow.textContent()) ?? '';
-    expect(readoutLowText).not.toMatch(/NaN|Infinity/);
-    // 擷取「銀行貸款」欄位的數字（頭期款 321 → 母數 1179）。
-    const bankLoanLow = num(readoutLowText.split('銀行貸款')[1] ?? readoutLowText);
+    const readout = page.getByTestId('loan-presale-readout');
+    await expect(readout).toBeVisible();
+    await expect(readout).toContainText('頭期款');
+    await expect(readout).toContainText('自備款');
+    await expect(readout).toContainText('原始銀行貸款');
+    await expect(readout).toContainText('已投入權益');
+    const readoutText = (await readout.textContent()) ?? '';
+    expect(readoutText).not.toMatch(/NaN|Infinity/);
 
     // 誠實 caption 存在。
     await expect(page.getByTestId('loan-presale-credit-note')).toBeVisible();
@@ -84,15 +85,18 @@ test.describe('房屋狀態（成屋/預售屋）DOM 契約（design §13）', (
     // 分析 → line-presaleFunding 出現、end-wealth 有限（無 — / NaN）。
     await analyze(page);
     await expect(page.getByTestId('line-presaleFunding')).toBeVisible();
-    const ew = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
-    expect(ew).not.toMatch(/NaN|Infinity|—/);
-    expect(Number.isFinite(num(ew))).toBe(true);
+    const ewLow = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
+    const holdEwLow = (await page.getByTestId('hold-endwealth').textContent()) ?? '';
+    expect(ewLow).not.toMatch(/NaN|Infinity|—/);
+    expect(Number.isFinite(num(ewLow))).toBe(true);
 
-    // 頭期款升到 700（母數 800 < 1179）→ 顯示的銀行貸款縮小（相對 movement）。
+    // 反污染：改記錄用頭期款 321 → 700（record-only）→ 重新分析 → 兩卡期末財富不變。
     await page.getByTestId('loan-downpayment-input').fill('700');
-    const readoutHighText = (await page.getByTestId('loan-presale-readout').textContent()) ?? '';
-    const bankLoanHigh = num(readoutHighText.split('銀行貸款')[1] ?? readoutHighText);
-    expect(bankLoanHigh).toBeLessThan(bankLoanLow);
+    await analyze(page);
+    const ewHigh = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
+    const holdEwHigh = (await page.getByTestId('hold-endwealth').textContent()) ?? '';
+    expect(num(ewHigh)).toBeCloseTo(num(ewLow), 1);
+    expect(num(holdEwHigh)).toBeCloseTo(num(holdEwLow), 1);
   });
 
   // --- T-P16：預設成屋模式回歸（預售屋 testid 皆 ABSENT） ---

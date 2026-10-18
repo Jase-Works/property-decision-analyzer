@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
 /**
- * FinancialForm.downpayment.test.tsx — 房屋狀態（成屋/預售屋）貸款模型表單（design §6；AC-11/AC-12）
+ * FinancialForm.downpayment.test.tsx — 既有房屋「甲案」貸款模型表單（record-only 結構；design §2/§5/§6）
  *
- * 純元件層（render FinancialForm with props；無 MCP）。取代舊的「頭期款第三輸入模式」測試
- * （舊模型 loan=min(買價−頭期款, 買價×LTV) 已廢止；見 summary「被取代的測試」）。斷言：
- *   - 房屋狀態 2-button toggle 渲染（house-status-resale / house-status-presale）。
- *   - 選 house-status-presale → 觸發 onHouseStatusChange('presale')。
- *   - 預售屋（program 模式）：loan-downpayment-input 可見；loan-presale-readout 顯示
- *     貸款母數/銀行貸款/自備款/總現金（由表單自己的 LIVE resolveLoan(母數,…) 推得 → NFR-3）。
- *   - 成屋：loan-downpayment-input / loan-presale-readout ABSENT。
- *   - 鑑價比例 input（loan-appraisal-input）在成屋與預售屋皆顯示（§6.3）。
- *   - 誠實 caption（loan-presale-credit-note）在預售屋顯示。
+ * 純元件層（render FinancialForm with props；無 MCP）。
+ *
+ * JUSTIFICATION（行為合法變更 — FEAT-001 污染移除）：
+ *   舊測試驗證「預售屋頭期款 → 貸款母數 = 買價 − 頭期款 → 銀行貸款/自備款/總現金 readout」，
+ *   其語意正是 FEAT-001 要消滅的污染（新購頭期款改寫貸款母數）。甲案定案（design §2.1）：
+ *   既有房屋的唯一貸款情境由「原始銀行貸款 L0」驅動，L0 由 成數×鑑價（買價）預帶、可編輯；
+ *   成屋/預售屋的 自備款/頭期款 僅為「記錄原始購屋結構」（record-only），**不**進攤還母數、
+ *   **不**改寫 equityBasis = 買價 − L0。故本檔改為驗證 record-only 語意：
+ *     - 原始銀行貸款 input（loan-original-bank-loan-input）預帶 成數×鑑價（買價），可編輯。
+ *     - 已持有年數 input（loan-elapsed-years-input）存在（elapsedYears 的明確來源）。
+ *     - 成屋記錄 {自備款, 銀行貸款}；預售屋記錄 {頭期款, 自備款, 銀行貸款}；toggle 僅切記錄結構。
+ *     - 一致性提示（loan-consistency-note）：輸入自備款/頭期款與（買價 − L0）不符（>ε 0.5萬）→ 顯示。
+ *     - 誠實 caption（loan-presale-credit-note）在預售屋顯示。
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent } from '@testing-library/react'
@@ -26,7 +30,7 @@ import type {
 
 afterEach(() => cleanup())
 
-const PRICE = 1321
+const PRICE = 1000
 
 const baseFinancial: FinancialData = {
   loanAmount: 0,
@@ -49,15 +53,21 @@ const baseProperty: PropertyData = {
   purchaseDate: '2020-01-01',
 }
 
-/** 以指定 props 渲染 FinancialForm（可覆寫 mode / houseStatus / 頭期款 / overrides / spy）。 */
+/** 以指定 props 渲染 FinancialForm（record-only 貸款模型）。 */
 function renderForm(opts: {
   loanInputMode?: LoanInputMode
   houseStatus?: HouseStatus
   downPaymentWan?: number
+  selfPayWan?: number
+  originalBankLoanWan?: number
+  elapsedYearsWan?: number
   loanOverrides?: LoanOverrides
   onLoanInputModeChange?: (m: LoanInputMode) => void
   onHouseStatusChange?: (s: HouseStatus) => void
   onDownPaymentChange?: (n: number) => void
+  onSelfPayChange?: (n: number) => void
+  onOriginalBankLoanChange?: (n: number | undefined) => void
+  onElapsedYearsChange?: (n: number) => void
 }) {
   const props = {
     data: baseFinancial,
@@ -75,18 +85,23 @@ function renderForm(opts: {
     onHouseStatusChange: opts.onHouseStatusChange ?? vi.fn(),
     downPaymentWan: opts.downPaymentWan ?? 0,
     onDownPaymentChange: opts.onDownPaymentChange ?? vi.fn(),
+    selfPayWan: opts.selfPayWan,
+    onSelfPayChange: opts.onSelfPayChange ?? vi.fn(),
+    originalBankLoanWan: opts.originalBankLoanWan,
+    onOriginalBankLoanChange: opts.onOriginalBankLoanChange ?? vi.fn(),
+    elapsedYearsWan: opts.elapsedYearsWan ?? 5,
+    onElapsedYearsChange: opts.onElapsedYearsChange ?? vi.fn(),
     appraisalRatioPct: 100,
     onAppraisalRatioChange: vi.fn(),
   }
   render(<FinancialForm {...props} />)
 }
 
-describe('FinancialForm 房屋狀態（成屋/預售屋）模型（design §6；AC-11/AC-12）', () => {
-  it('T-P-FF1 房屋狀態 toggle 渲染 2 個按鈕（成屋/預售屋）', () => {
+describe('FinancialForm 甲案貸款模型（record-only；design §2/§5/§6）', () => {
+  it('T-P-FF1 房屋狀態 toggle 渲染 2 個按鈕（成屋/預售屋）；舊第三輸入模式按鈕不存在', () => {
     renderForm({})
     expect(screen.getByTestId('house-status-resale')).toBeTruthy()
     expect(screen.getByTestId('house-status-presale')).toBeTruthy()
-    // 舊的第三輸入模式按鈕已移除。
     expect(screen.queryByTestId('loan-mode-downpayment')).toBeNull()
   })
 
@@ -97,36 +112,54 @@ describe('FinancialForm 房屋狀態（成屋/預售屋）模型（design §6；
     expect(onStatus).toHaveBeenCalledWith('presale')
   })
 
-  it('T-P-FF3 成屋：loan-downpayment-input / loan-presale-readout ABSENT；鑑價 input 仍顯示', () => {
+  it('T-P-FF3 原始銀行貸款 input 預帶 成數×鑑價（買價）；已持有年數 input 存在', () => {
+    // 買價 1000、LTV 70、鑑價 100 → 預帶 L0 = 700。
     renderForm({ houseStatus: 'resale' })
+    const suggestedL0 = resolveLoan(PRICE, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    expect(suggestedL0).toBe(700)
+
+    const l0Input = screen.getByTestId('loan-original-bank-loan-input') as HTMLInputElement
+    expect(l0Input).toBeTruthy()
+    expect(parseFloat(l0Input.value)).toBeCloseTo(700, 1)
+
+    // 已持有年數明確輸入（elapsedYears 來源，clock-independent）。
+    expect(screen.getByTestId('loan-elapsed-years-input')).toBeTruthy()
+  })
+
+  it('T-P-FF4 成屋記錄 {自備款, 銀行貸款}；自備款 input 可見、頭期款 input ABSENT', () => {
+    renderForm({ houseStatus: 'resale' })
+    expect(screen.getByTestId('loan-selfpay-input')).toBeTruthy()
+    expect(screen.getByTestId('loan-original-bank-loan-input')).toBeTruthy()
+    // 成屋無頭期款（預售專屬）。
     expect(screen.queryByTestId('loan-downpayment-input')).toBeNull()
-    expect(screen.queryByTestId('loan-presale-readout')).toBeNull()
     // 鑑價比例在成屋亦顯示（§6.3）。
     expect(screen.getByTestId('loan-appraisal-input')).toBeTruthy()
   })
 
-  it('T-P-FF4 預售屋：input 可見、readout 顯示 LIVE 貸款母數/銀行貸款/自備款/總現金', () => {
-    // 頭期款 321、LTV 70、鑑價 100 → 母數 1000、銀行貸款 700、自備款 300、總現金 621。
-    renderForm({ houseStatus: 'presale', downPaymentWan: 321 })
+  it('T-P-FF5 預售屋記錄 {頭期款, 自備款, 銀行貸款}：三個 input 皆可見', () => {
+    renderForm({ houseStatus: 'presale', downPaymentWan: 200 })
     expect(screen.getByTestId('loan-downpayment-input')).toBeTruthy()
-
-    // 銀行貸款由表單自己的 LIVE resolveLoan(母數,…) 推得（NFR-3 end-to-end）。
-    const bankLoan = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
-    expect(bankLoan).toBe(700)
-
-    const readout = screen.getByTestId('loan-presale-readout').textContent ?? ''
-    expect(readout).toContain('1000.0') // 貸款母數
-    expect(readout).toContain('700.0') // 銀行貸款
-    expect(readout).toContain('300.0') // 自備款
-    expect(readout).toContain('621.0') // 總現金
-    expect(readout).not.toMatch(/NaN|Infinity/)
-
-    // 鑑價 input 在預售屋亦顯示（§6.3）。
+    expect(screen.getByTestId('loan-selfpay-input')).toBeTruthy()
+    expect(screen.getByTestId('loan-original-bank-loan-input')).toBeTruthy()
     expect(screen.getByTestId('loan-appraisal-input')).toBeTruthy()
   })
 
-  it('T-P-FF5 預售屋：誠實 caption（loan-presale-credit-note）顯示、未納入個人信用', () => {
-    renderForm({ houseStatus: 'presale', downPaymentWan: 321 })
+  it('T-P-FF6 一致性提示：成屋輸入自備款 ≠ 買價 − L0（>ε）→ loan-consistency-note 顯示', () => {
+    // 買價 1000、預帶 L0 = 700 → 權益 = 300；輸入自備款 = 250（差 50 > ε 0.5）→ 顯示提示。
+    renderForm({ houseStatus: 'resale', selfPayWan: 250 })
+    const note = screen.getByTestId('loan-consistency-note')
+    expect(note).toBeTruthy()
+    expect(note.textContent ?? '').toMatch(/不符|買價|銀行貸款/)
+  })
+
+  it('T-P-FF7 一致性提示：成屋輸入自備款 = 買價 − L0（≤ε）→ 不顯示提示', () => {
+    // 自備款 = 300 = 買價 1000 − L0 700 → 一致 → 無提示。
+    renderForm({ houseStatus: 'resale', selfPayWan: 300 })
+    expect(screen.queryByTestId('loan-consistency-note')).toBeNull()
+  })
+
+  it('T-P-FF8 預售屋：誠實 caption（loan-presale-credit-note）顯示、未納入個人信用', () => {
+    renderForm({ houseStatus: 'presale', downPaymentWan: 200 })
     const note = screen.getByTestId('loan-presale-credit-note')
     expect(note).toBeTruthy()
     expect(note.textContent ?? '').toContain('個人信用')

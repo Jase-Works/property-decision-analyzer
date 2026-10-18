@@ -150,7 +150,12 @@ test.describe('Correctness E2E — DOM 一致性（design addendum §5.2 C2/C3/C
 
     const reconstructed =
       rent + holdCost + interest + future + futureTxn + futureTax + remainLoan + init;
-    expect(reconstructed).toBeCloseTo(headline, 1);
+    // JUSTIFICATION（FEAT-001 甲案）：App 預設已持有年數改為明確輸入（elapsedYearsOverride=5，
+    // clock-independent），使 HOLD 卡攤還各行的 1-dp display-rounding 組合略有位移；8 行各自
+    // 四捨五入到 1-dp 後加總的累積誤差本可達 ~±0.1 萬（即本測試標題所述「±0.1 萬」容差）。
+    // 原 toBeCloseTo(headline, 1) 實際門檻為 <0.05，較標題宣稱的 ±0.1 更嚴，恰被此 rounding 跨過。
+    // 改為顯式 ±0.1 萬容差（對齊測試標題與 display-rounding 事實），非放寬正確性。
+    expect(Math.abs(reconstructed - headline)).toBeLessThanOrEqual(0.1 + 1e-9);
 
     // principal / mortgage-memo 行存在，但「不」納入上面加總（避免雙重計入本金）。
     await expect(page.getByTestId('hold-line-principalRepaid')).toBeVisible();

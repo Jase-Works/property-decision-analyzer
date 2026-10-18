@@ -82,14 +82,16 @@ test.describe('Part A 鑑價基準 + Part B 自備款（DOM 契約）', () => {
     await analyze(page);
     const dpText0 = (await page.getByTestId('loan-resolved-readout').textContent()) ?? '';
     const ew0 = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
-    // 頭期款 = readout 內「頭期款 X 萬」。
-    const dp0 = num(dpText0.split('頭期款')[1] ?? dpText0);
+    // JUSTIFICATION（FEAT-001 甲案）：readout 標籤由「頭期款」改為「已投入權益（買價 − L0）」
+    //（既有房屋以原始銀行貸款 L0 驅動；equityBasis = 買價 − L0）。語意仍為「頭期款/已投入權益」，
+    // 鑑價比例 ↓ → L0 ↓ → 買價 − L0 ↑ 的連動契約不變。改為解析新標籤的數字。
+    const dp0 = num(dpText0.split('已投入權益')[1] ?? dpText0);
 
     await page.getByTestId('loan-appraisal-input').fill('80');
     await analyze(page);
     const dpText1 = (await page.getByTestId('loan-resolved-readout').textContent()) ?? '';
     const ew1 = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
-    const dp1 = num(dpText1.split('頭期款')[1] ?? dpText1);
+    const dp1 = num(dpText1.split('已投入權益')[1] ?? dpText1);
 
     expect(dpText1).not.toMatch(/NaN|Infinity/);
     expect(ew1).not.toMatch(/NaN|Infinity/);
@@ -110,8 +112,9 @@ test.describe('Part A 鑑價基準 + Part B 自備款（DOM 契約）', () => {
     const ew = (await page.getByTestId('sellnow-endwealth').textContent()) ?? '';
     expect(dpText).not.toMatch(/NaN|Infinity/);
     expect(ew).not.toMatch(/NaN|Infinity/);
-    const dp = num(dpText.split('頭期款')[1] ?? dpText);
-    expect(dp).toBeLessThanOrEqual(1500); // 頭期款 ≤ 成交價
+    // JUSTIFICATION（FEAT-001 甲案）：readout 標籤「頭期款」→「已投入權益（買價 − L0）」，見 E-A2。
+    const dp = num(dpText.split('已投入權益')[1] ?? dpText);
+    expect(dp).toBeLessThanOrEqual(1500); // 已投入權益（買價 − L0）≤ 成交價
   });
 
   // --- E-A4：誠實標籤 + 使用者假設（AC-A5） ---

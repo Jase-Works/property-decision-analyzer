@@ -17,7 +17,7 @@ import type {
   HouseStatus,
 } from '../../types';
 import { HOUSE_TYPE_PROFILES } from '../../utils/houseType';
-import { LOAN_PROGRAM_PROFILES, resolveLoan, resolvePresaleFunding } from '../../utils/loanProgram';
+import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram';
 
 interface FinancialFormProps {
   data: FinancialData;
@@ -35,9 +35,19 @@ interface FinancialFormProps {
   // 房屋狀態（design §3/§6.1）：成屋（DEFAULT）/ 預售屋。
   houseStatus: HouseStatus;
   onHouseStatusChange: (s: HouseStatus) => void;
-  // 頭期款（design §4/§6.2）：預售屋先付的現金（萬元）。
+  // 頭期款（record-only；design §2/§4/§6.2）：預售屋原始購屋先付的現金（萬元）。不進攤還母數。
   downPaymentWan: number;
   onDownPaymentChange: (n: number) => void;
+  // 自備款（record-only；design §2/§5）：原始購屋的自備款（萬元）。不進攤還母數、不改寫 equityBasis。
+  selfPayWan?: number;
+  onSelfPayChange: (n: number) => void;
+  // 原始銀行貸款 L0（design §2）：既有房屋當初的銀行貸款（萬元）。undefined → 採系統預帶（成數×鑑價(買價)）。
+  // 此為唯一驅動兩卡清償貸款 / equityBasis 的貸款量（可編輯）。
+  originalBankLoanWan?: number;
+  onOriginalBankLoanChange: (n: number | undefined) => void;
+  // 已持有年數（design §2）：既有房屋 elapsedYears 的明確來源（clock-independent，優先於 purchaseDate）。
+  elapsedYearsWan: number;
+  onElapsedYearsChange: (n: number) => void;
   // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100。program 模式顯示（成屋/預售屋皆是）。
   appraisalRatioPct: number;
   onAppraisalRatioChange: (pct: number) => void;
@@ -99,6 +109,12 @@ export function FinancialForm({
   onHouseStatusChange,
   downPaymentWan,
   onDownPaymentChange,
+  selfPayWan,
+  onSelfPayChange,
+  originalBankLoanWan,
+  onOriginalBankLoanChange,
+  elapsedYearsWan,
+  onElapsedYearsChange,
   appraisalRatioPct,
   onAppraisalRatioChange,
 }: FinancialFormProps) {
@@ -121,24 +137,33 @@ export function FinancialForm({
   const effLtv = loanOverrides.ltvPct ?? selectedProfile.defaultLtvPct;
   const effRate = loanOverrides.ratePct ?? selectedProfile.defaultRatePct;
   const effCap = loanOverrides.cap ?? selectedProfile.loanCapWan;
-  // 預售屋 readout 用的解析（design §7.5）：以貸款母數（買價 − 頭期款）為基準呼叫 resolveLoan
-  //（與 handleCalculate 相同構造 → readout == 分析結果），再用純減法 resolvePresaleFunding 拆解。
-  const dpGuard = Number.isFinite(downPaymentWan) ? Math.max(0, downPaymentWan) : 0;
-  const presaleBasisPrice = Math.max(0, purchasePrice - dpGuard);
-  const presaleResolved = resolveLoan(
-    presaleBasisPrice,
-    loanProgram,
-    { ...loanOverrides, appraisalRatioPct },
-    houseTypeProfile,
-  );
-  const presaleFunding = resolvePresaleFunding(
-    purchasePrice,
-    downPaymentWan,
-    presaleResolved.loanAmount,
-  );
-  // program 模式下顯示用的貸款額/利率：預售屋採母數-基準 presaleResolved，成屋採全價 resolved。
   const isPresale = houseStatus === 'presale';
-  const displayResolved = loanInputMode === 'program' && isPresale ? presaleResolved : resolved;
+
+  // 甲案（design §2/§5）：原始銀行貸款 L0 — 既有房屋唯一驅動兩卡清償貸款 / equityBasis 的貸款量。
+  // 系統預帶 = 成數×鑑價（買價）（resolved.loanAmount，全價基準，NOT 買價 − 頭期款），可編輯。
+  const suggestedL0 = resolved.loanAmount;
+  const effectiveL0 =
+    originalBankLoanWan !== undefined && Number.isFinite(originalBankLoanWan)
+      ? originalBankLoanWan
+      : suggestedL0;
+  // program 模式顯示用的貸款額/利率（與 handleCalculate 同源）：貸款額 = effectiveL0（原始銀行貸款），
+  // 加權利率 = 全價基準 resolved.blendedRate；頭期款/自備款行顯示 = 買價 − L0（equityBasis）。
+  const displayResolved = {
+    loanAmount: effectiveL0,
+    blendedRate: resolved.blendedRate,
+    initialInvestment: purchasePrice - effectiveL0,
+  };
+  // equityBasis = 買價 − L0（single source；design §2.1）。供一致性提示對帳（不改寫計算）。
+  const equityBasis = purchasePrice - effectiveL0;
+  // 一致性檢查（誠實提示，不覆寫 equityBasis；design §2.1 ε=0.5 萬）：
+  //   成屋：|買價 −(自備款 + L0)| > ε；預售屋：|買價 −(頭期款 + 自備款 + L0)| > ε。
+  const EPS_WAN = 0.5;
+  const selfPayNum = Number.isFinite(selfPayWan as number) ? (selfPayWan as number) : 0;
+  const dpNum = Number.isFinite(downPaymentWan) ? downPaymentWan : 0;
+  const recordedCash = isPresale ? dpNum + selfPayNum : selfPayNum;
+  const consistencyMismatch =
+    (selfPayWan !== undefined || (isPresale && downPaymentWan > 0)) &&
+    Math.abs(purchasePrice - (recordedCash + effectiveL0)) > EPS_WAN;
 
   // 當房產資料或市場資料變更時，自動填入智慧預設值
   useEffect(() => {
@@ -331,8 +356,85 @@ export function FinancialForm({
             </div>
             )}
 
-            {/* 預售屋頭期款區塊（design §6.2）：貸款母數 = 買價 − 頭期款；銀行貸款 = 母數 × 成數。
-                僅 program 模式 + 預售屋顯示。輸入頭期款 → readout 顯示 貸款母數/銀行貸款/自備款/總現金。 */}
+            {/* 甲案（design §2/§5）：既有房屋原始購屋結構記錄。program 模式顯示（成屋/預售屋皆是）。
+                原始銀行貸款 L0（唯一驅動兩卡清償貸款 / equityBasis）+ 已持有年數（elapsedYears 明確來源，
+                clock-independent）。L0 預帶 成數×鑑價（買價），可編輯。 */}
+            {loanInputMode === 'program' && (
+              <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="loan-original-bank-loan-input">
+                    原始銀行貸款（當初）L0（萬元）
+                    <span className="ml-1 text-gray-400">（預帶 成數×鑑價，可改）</span>
+                  </label>
+                  <input
+                    id="loan-original-bank-loan-input"
+                    type="number"
+                    data-testid="loan-original-bank-loan-input"
+                    value={parseFloat(effectiveL0.toFixed(1))}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      onOriginalBankLoanChange(Number.isFinite(v) ? v : undefined);
+                    }}
+                    min="0"
+                    step="1"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="loan-elapsed-years-input">
+                    已持有年數（年）
+                  </label>
+                  <input
+                    id="loan-elapsed-years-input"
+                    type="number"
+                    data-testid="loan-elapsed-years-input"
+                    value={Number.isFinite(elapsedYearsWan) ? elapsedYearsWan : 0}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      onElapsedYearsChange(Number.isFinite(v) ? Math.max(0, v) : 0);
+                    }}
+                    min="0"
+                    step="1"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 自備款（record-only；design §2/§5）：原始購屋自備款。呈現/對帳用，不進攤還母數、不改寫
+                equityBasis（= 買價 − L0）。program 模式顯示（成屋/預售屋皆是）。 */}
+            {loanInputMode === 'program' && (
+              <div className="mt-3">
+                <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="loan-selfpay-input">
+                  自備款（當初，萬元）
+                  <span className="ml-1 text-gray-400">（記錄用；不影響試算，equityBasis 固定 = 買價 − 銀行貸款）</span>
+                </label>
+                <input
+                  id="loan-selfpay-input"
+                  type="number"
+                  data-testid="loan-selfpay-input"
+                  value={selfPayWan === undefined ? '' : selfPayWan}
+                  onChange={(e) => onSelfPayChange(parseFloat(e.target.value) || 0)}
+                  placeholder={`例如：${equityBasis.toFixed(0)}（= 買價 − 銀行貸款）`}
+                  min="0"
+                  step="1"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+            )}
+
+            {/* 一致性提示（誠實，不覆寫；design §2.1）：輸入的自備款/頭期款與（買價 − L0）不符（>ε）→ 顯示。
+                試算仍以 equityBasis = 買價 − L0 為準（single source）；提示只標示、不改計算。 */}
+            {loanInputMode === 'program' && consistencyMismatch && (
+              <p className="text-xs text-amber-700 mt-2" data-testid="loan-consistency-note">
+                輸入的{isPresale ? '頭期款＋自備款' : '自備款'}（{recordedCash.toFixed(1)} 萬）與
+                （買價 {purchasePrice.toFixed(1)} − 銀行貸款 {effectiveL0.toFixed(1)}）= {equityBasis.toFixed(1)} 萬 不符；
+                試算以「買價 − 銀行貸款」為權益基礎（equityBasis），不受此輸入影響。
+              </p>
+            )}
+
+            {/* 預售屋頭期款區塊（record-only；design §2/§6.2）：記錄原始購屋先付現金（訂金＋簽約金＋開工款）。
+                僅 program 模式 + 預售屋顯示。不進攤還母數、不改寫 equityBasis（污染已移除）。 */}
             {loanInputMode === 'program' && houseStatus === 'presale' && (
               <div className="mt-3">
                 <label className="block text-xs font-medium text-gray-600 mb-1" htmlFor="loan-downpayment-input">
@@ -350,13 +452,14 @@ export function FinancialForm({
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
 
-                {/* 資金結構 readout（與 handleCalculate 同源 → readout == 分析結果）。 */}
+                {/* 原始資金結構 readout（record-only；design §2）：頭期款＋自備款＋原始銀行貸款 = 買價（理想）。
+                    此為「記錄當初怎麼買」，不驅動攤還（污染已移除）；試算以 equityBasis = 買價 − L0 為準。 */}
                 {purchasePrice > 0 && (
                   <p className="text-xs text-emerald-800 mt-2" data-testid="loan-presale-readout">
-                    貸款母數 = 買價 − 頭期款 = {presaleFunding.loanBasis.toFixed(1)} 萬 ·
-                    銀行貸款（母數 × 成數）= {presaleFunding.bankLoan.toFixed(1)} 萬 ·
-                    自備款 = {presaleFunding.selfPayRemainder.toFixed(1)} 萬 ·
-                    今日總現金（頭期款＋自備款）= {presaleFunding.totalCashNow.toFixed(1)} 萬
+                    原始資金結構（記錄用）：頭期款 {dpNum.toFixed(1)} 萬 +
+                    自備款 {selfPayNum.toFixed(1)} 萬 +
+                    原始銀行貸款 {effectiveL0.toFixed(1)} 萬 ·
+                    已投入權益（equityBasis = 買價 − 銀行貸款）= {equityBasis.toFixed(1)} 萬
                   </p>
                 )}
 
@@ -404,12 +507,12 @@ export function FinancialForm({
               </div>
             )}
 
-            {/* resolveLoan readout：實際採用方案 + 推算貸款額 + 自備款/頭期款（與分析結果同源）。
-                成屋採全價 resolved；預售屋採母數-基準 presaleResolved（displayResolved）。 */}
+            {/* 甲案 readout（design §2）：原始銀行貸款 L0（驅動兩卡）+ 加權利率 + 已投入權益 equityBasis。
+                貸款額 = effectiveL0；equityBasis = 買價 − L0（兩卡初始投入，與分析結果同源）。 */}
             {loanInputMode === 'program' && purchasePrice > 0 && (
               <p className="text-xs text-emerald-800 mt-2" data-testid="loan-resolved-readout">
-                推算貸款額 {displayResolved.loanAmount.toFixed(1)} 萬 · 加權利率 {displayResolved.blendedRate.toFixed(3)}% ·
-                {isPresale ? '自備款' : '頭期款'} {displayResolved.initialInvestment.toFixed(1)} 萬
+                原始銀行貸款 {displayResolved.loanAmount.toFixed(1)} 萬 · 加權利率 {displayResolved.blendedRate.toFixed(3)}% ·
+                已投入權益 {displayResolved.initialInvestment.toFixed(1)} 萬（＝買價 − 銀行貸款）
               </p>
             )}
 
@@ -431,11 +534,8 @@ export function FinancialForm({
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 貸款金額（萬元） <span className="text-red-500">*</span>
-                {loanInputMode === 'program' && !isPresale && (
-                  <span className="ml-1 text-xs font-normal text-gray-400">（成屋：買價 × 成數；此欄僅供顯示）</span>
-                )}
-                {loanInputMode === 'program' && isPresale && (
-                  <span className="ml-1 text-xs font-normal text-gray-400">（預售屋：貸款母數 = 買價 − 頭期款，再乘成數；此欄僅供顯示）</span>
+                {loanInputMode === 'program' && (
+                  <span className="ml-1 text-xs font-normal text-gray-400">（＝原始銀行貸款 L0；於上方「原始銀行貸款（當初）」編輯，此欄僅供顯示）</span>
                 )}
               </label>
               <input

@@ -103,8 +103,15 @@ function App() {
   // 房屋狀態（design §3）：'resale'（成屋，DEFAULT）/ 'presale'（預售屋，NEW）。
   // 成屋 = 買價 × LTV；預售屋 = (買價 − 頭期款) × LTV。僅 program 模式有意義。
   const [houseStatus, setHouseStatus] = useState<HouseStatus>('resale');
-  // 頭期款（design §4）：預售屋先付的現金（萬元）；預設 0（0-down → 退化成成屋等效）。僅預售屋讀取。
+  // 頭期款（record-only；design §2/§4）：預售屋原始購屋先付的現金（萬元）。不進攤還母數、不改寫 equityBasis。
   const [downPaymentWan, setDownPaymentWan] = useState<number>(0);
+  // 自備款（record-only；design §2/§5）：原始購屋自備款（萬元）。呈現/對帳用，不進計算。undefined = 未填。
+  const [selfPayWan, setSelfPayWan] = useState<number | undefined>(undefined);
+  // 原始銀行貸款 L0（甲案；design §2）：既有房屋當初的銀行貸款（萬元）。undefined → 採系統預帶（成數×鑑價(買價)）。
+  // 唯一驅動兩卡清償貸款 / equityBasis 的貸款量（program 模式）。
+  const [originalBankLoanWan, setOriginalBankLoanWan] = useState<number | undefined>(undefined);
+  // 已持有年數（甲案；design §2）：既有房屋 elapsedYears 的明確來源（clock-independent，優先於 purchaseDate）。
+  const [elapsedYearsWan, setElapsedYearsWan] = useState<number>(5);
   // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100 = 鑑價=成交價，完全重現現況。
   const [appraisalRatioPct, setAppraisalRatioPct] = useState<number>(100);
   const [idleCashConvention, setIdleCashConvention] = useState<IdleCashConvention>('nominal');
@@ -257,39 +264,43 @@ function App() {
     // min(鑑價, 成交價) × LTV，連動 loanAmount → 頭期款 → 兩路徑期末財富。
     const effectiveOverrides: LoanOverrides = { ...loanOverrides, appraisalRatioPct };
 
-    // 房屋狀態（design §3/§4.1）選擇貸款母數基準，再以該基準呼叫 resolveLoan（§2：單一天花板
-    // 來源，鑑價 floor/LTV/額度上限/混合/回退皆套用於母數基準）：
-    //   成屋（resale，DEFAULT）：basis = 買價      → bankLoan = 買價 × LTV（＝今日 program 行為）。
-    //   預售屋（presale）       ：basis = 買價 − 頭期款 → bankLoan = (買價 − 頭期款) × LTV。
-    const dpGuard = Number.isFinite(downPaymentWan) ? Math.max(0, downPaymentWan) : 0;
+    // 甲案（design §2 / FEAT-001 污染移除）：既有房屋唯一貸款情境由「原始銀行貸款 L0」驅動。
+    // L0 以「全價基準」resolveLoan(買價,…) 預帶（成數×鑑價(買價)），使用者可覆寫 originalBankLoanWan。
+    // 關鍵修正：loanAmount 餵進引擎的是 L0（NOT 買價 − 頭期款）；新購頭期款/自備款為 record-only，
+    // 不進攤還母數、不改寫 equityBasis（= 買價 − L0）。loanBasisPrice 固定 = 買價（不回歸鑑價基準行）。
     const isPresale = loanInputMode === 'program' && houseStatus === 'presale';
-    const loanBasisPrice = isPresale
-      ? Math.max(0, propertyData.purchasePrice - dpGuard) // 貸款母數
-      : propertyData.purchasePrice; // 成屋 / manual
     const resolvedLoan = resolveLoan(
-      loanBasisPrice,
+      propertyData.purchasePrice, // 全價基準（§2：成數×鑑價 套用於買價，非買價 − 頭期款）
       loanProgram,
       effectiveOverrides,
       houseTypeProfile,
     );
+    // 原始銀行貸款 L0：使用者覆寫優先，否則採系統預帶 resolvedLoan.loanAmount（成數×鑑價(買價)）。
+    const effectiveL0 =
+      originalBankLoanWan !== undefined && Number.isFinite(originalBankLoanWan)
+        ? Math.max(0, originalBankLoanWan)
+        : resolvedLoan.loanAmount;
+    // 貸款母數基準（§7.3）：甲案固定 = 買價（成屋/預售屋皆是；頭期款不再縮減母數 → 鑑價基準行不回歸）。
+    const loanBasisPrice = propertyData.purchasePrice;
 
-    // 貸款輸入模式（design §3；§7.2）：
-    //   'program'（成屋/預售屋）：以 basis-解析的 loanAmount + 加權利率驅動引擎；
-    //                            預售屋另算 presaleFunding（自備款/總現金拆解，純減法 §4.1）。
+    // 貸款輸入模式（design §3；§2）：
+    //   'program'（成屋/預售屋）：以 L0（原始銀行貸款）+ 方案加權利率驅動引擎兩卡（唯一貸款情境）。
+    //                            預售屋另算 presaleFunding（原始資金結構呈現，record-only）。
     //   'manual'：沿用使用者在 FinancialForm 直接輸入的 loanAmount / 利率（方案行仍顯示供對照）。
     let financialForEngine: FinancialData;
     let presaleFunding: PresaleFunding | undefined;
     if (loanInputMode === 'program') {
       financialForEngine = {
         ...financialData,
-        loanAmount: resolvedLoan.loanAmount,
+        loanAmount: effectiveL0, // ← 甲案：原始銀行貸款 L0 驅動兩卡（污染移除）
         loanInterestRate: resolvedLoan.blendedRate,
       };
       if (isPresale) {
+        // 原始資金結構呈現（record-only；design §2）：以全價基準 L0 拆解，頭期款僅記錄、不縮減母數。
         presaleFunding = resolvePresaleFunding(
           propertyData.purchasePrice,
           downPaymentWan,
-          resolvedLoan.loanAmount, // = resolveLoan(買價−頭期款,…).loanAmount（§4.1）
+          effectiveL0,
         );
       }
     } else {
@@ -315,8 +326,10 @@ function App() {
       loanOverrides: effectiveOverrides,
       // 預售屋資金結構（§7.2/§7.3）：僅預售屋為物件、否則 undefined → 成屋/manual DOM 不回歸。
       presaleFunding,
-      // 貸款母數基準（§7.3）：供 calculator 的鑑價基準行在預售屋以母數內插（成屋 = 買價，不回歸）。
+      // 貸款母數基準（§7.3）：甲案固定 = 買價（成屋/預售屋皆是；頭期款不縮減母數，鑑價基準行不回歸）。
       loanBasisPrice,
+      // 已持有年數（甲案；design §2）：elapsedYears 明確來源，驅動兩卡攤還與稅率級距（clock-independent）。
+      elapsedYearsOverride: Number.isFinite(elapsedYearsWan) ? Math.max(0, elapsedYearsWan) : undefined,
     };
 
     const analysisResult = calculateAnalysis(
@@ -326,7 +339,9 @@ function App() {
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, houseStatus, downPaymentWan, idleCashConvention, appraisalRatioPct]);
+  // 註：selfPayWan 為 record-only（僅 FinancialForm 的一致性提示用），不被 handleCalculate 的引擎輸入讀取，
+  // 故不列入依賴陣列（避免 oxlint unnecessary-dependency 警告，維持 baseline 警告數）。
+  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, houseStatus, downPaymentWan, originalBankLoanWan, elapsedYearsWan, idleCashConvention, appraisalRatioPct]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -422,6 +437,12 @@ function App() {
               onHouseStatusChange={setHouseStatus}
               downPaymentWan={downPaymentWan}
               onDownPaymentChange={setDownPaymentWan}
+              selfPayWan={selfPayWan}
+              onSelfPayChange={setSelfPayWan}
+              originalBankLoanWan={originalBankLoanWan}
+              onOriginalBankLoanChange={setOriginalBankLoanWan}
+              elapsedYearsWan={elapsedYearsWan}
+              onElapsedYearsChange={setElapsedYearsWan}
               appraisalRatioPct={appraisalRatioPct}
               onAppraisalRatioChange={setAppraisalRatioPct}
             />

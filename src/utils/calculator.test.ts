@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest'
 import {
   calculateMonthlyPayment,
   calculateRemainingPrincipal,
+  resolveExistingHomeLoan,
   calculateHoldAndRent,
   calculateSellNow,
   calculateBreakEvenYears,
@@ -143,6 +144,117 @@ describe('calculateRemainingPrincipal', () => {
       calculateRemainingPrincipal(800, 2.1, 30, 0) -
       calculateRemainingPrincipal(800, 2.1, 30, 5)
     expect(repaid).toBeCloseTo(100.946, 3)
+  })
+})
+
+// ===========================================
+// FEAT-001 LOAN MODEL core — resolveExistingHomeLoan（甲案；design §2）
+// ===========================================
+//
+// 既有房屋 sell-vs-keep 的唯一貸款情境：使用者記錄「當初怎麼買」
+//（買價、原始銀行貸款 L0、利率、年限、已持有年數），系統攤還出「今日剩餘本金」
+// remainingToday 與「N 年後剩餘本金」remainingAtN，同驅 SELL 清償貸款 / KEEP 剩餘貸款；
+// equityBasis = 買價 − L0 為兩卡「初始投入」的唯一來源（oracle 200 萬）。
+//
+// Oracle（design §2 worked example；見 .agents/tasks/sellhold-full-factors-spec-report.md §3）：
+//   原貸 800 / 2.1% / 30y → 已持有 5 年剩餘 ≈ 699.054；e=15 剩餘 ≈ 462.43；
+//   equityBasis = 1000 − 800 = 200；月供 ≈ 2.99712 萬/月。
+
+describe('resolveExistingHomeLoan — 甲案核心（design §2）', () => {
+  it('canonical：買價1000/原貸800/2.1%/30y/持有5/N10 → remainingToday≈699.054、equityBasis=200', () => {
+    const r = resolveExistingHomeLoan({
+      purchasePrice: 1000,
+      originalBankLoan: 800,
+      ratePct: 2.1,
+      termYears: 30,
+      elapsedYears: 5,
+      N: 10,
+    })
+    expect(r.remainingToday).toBeCloseTo(699.054, 3)
+    expect(r.equityBasis).toBeCloseTo(200, 6)
+    // remainingAtN = 攤還到 elapsedYears + N = 15 年後之剩餘本金 ≈ 462.43。
+    expect(r.remainingAtN).toBeCloseTo(462.43, 1)
+    // 月供（本息攤還，萬元）= calculateMonthlyPayment(L0, rate, term)。
+    expect(r.monthlyPayment).toBeCloseTo(2.99712, 4)
+  })
+
+  it('邊界：e=0 → remainingToday=800（原貸全額未攤還）', () => {
+    const r = resolveExistingHomeLoan({
+      purchasePrice: 1000,
+      originalBankLoan: 800,
+      ratePct: 2.1,
+      termYears: 30,
+      elapsedYears: 0,
+      N: 10,
+    })
+    expect(r.remainingToday).toBeCloseTo(800, 6)
+  })
+
+  it('邊界：e>=term（e=30）→ remainingToday=0；remainingAtN=0', () => {
+    const r = resolveExistingHomeLoan({
+      purchasePrice: 1000,
+      originalBankLoan: 800,
+      ratePct: 2.1,
+      termYears: 30,
+      elapsedYears: 30,
+      N: 10,
+    })
+    expect(r.remainingToday).toBe(0)
+    expect(r.remainingAtN).toBe(0)
+  })
+
+  it('邊界：零利率（m=0）→ 線性攤還；e=5/30y → remainingToday≈666.667', () => {
+    const r = resolveExistingHomeLoan({
+      purchasePrice: 1000,
+      originalBankLoan: 800,
+      ratePct: 0,
+      termYears: 30,
+      elapsedYears: 5,
+      N: 10,
+    })
+    expect(r.remainingToday).toBeCloseTo(666.667, 3)
+  })
+
+  it('邊界：L0<=0 / term<=0 → remaining 0；equityBasis 可為負、所有輸出有限（無 NaN/Infinity）', () => {
+    const zeroLoan = resolveExistingHomeLoan({
+      purchasePrice: 1000,
+      originalBankLoan: 0,
+      ratePct: 2.1,
+      termYears: 30,
+      elapsedYears: 5,
+      N: 10,
+    })
+    expect(zeroLoan.remainingToday).toBe(0)
+    expect(zeroLoan.remainingAtN).toBe(0)
+    expect(zeroLoan.equityBasis).toBeCloseTo(1000, 6)
+    expect(zeroLoan.monthlyPayment).toBe(0)
+
+    const zeroTerm = resolveExistingHomeLoan({
+      purchasePrice: 1000,
+      originalBankLoan: 800,
+      ratePct: 2.1,
+      termYears: 0,
+      elapsedYears: 5,
+      N: 10,
+    })
+    expect(zeroTerm.remainingToday).toBe(0)
+
+    // equityBasis 可為負（L0 > 買價）；仍為有限值。
+    const negEquity = resolveExistingHomeLoan({
+      purchasePrice: 800,
+      originalBankLoan: 1000,
+      ratePct: 2.1,
+      termYears: 30,
+      elapsedYears: 5,
+      N: 10,
+    })
+    expect(negEquity.equityBasis).toBeCloseTo(-200, 6)
+    for (const v of [
+      zeroLoan.remainingToday, zeroLoan.remainingAtN, zeroLoan.equityBasis, zeroLoan.monthlyPayment,
+      zeroTerm.remainingToday, negEquity.equityBasis, negEquity.remainingToday,
+    ]) {
+      expect(Number.isFinite(v)).toBe(true)
+    }
   })
 })
 

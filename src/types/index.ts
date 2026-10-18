@@ -136,6 +136,36 @@ export interface ResolvedLoan {
   appraisalBinding: boolean;
 }
 
+/**
+ * 既有房屋原始購屋貸款情境輸入（甲案；design §2）。
+ *
+ * 使用者記錄「當初怎麼買」：買價、原始銀行貸款 L0、當時利率、貸款年限、至今已持有年數；
+ * N 為決策前瞻年數（持有/未來年數）。此為 sell-vs-keep 的唯一貸款情境輸入。
+ */
+export interface ExistingHomeLoanInput {
+  purchasePrice: number;    // 買價（萬元）
+  originalBankLoan: number; // 原始銀行貸款 L0（萬元）
+  ratePct: number;          // 原始年利率（%，例如 2.1）
+  termYears: number;        // 原始貸款年限（年）
+  elapsedYears: number;     // 至今已持有年數（年）
+  N: number;                // 決策前瞻年數（持有/未來年數）
+}
+
+/**
+ * 既有房屋原始購屋貸款情境解析結果（甲案；design §2）。
+ *
+ *   remainingToday  = 攤還到 elapsedYears 後的剩餘本金（今日剩餘貸款；驅 SELL 清償貸款）
+ *   remainingAtN    = 攤還到 elapsedYears + N 後的剩餘本金（N 年後剩餘貸款；驅 KEEP 剩餘貸款）
+ *   equityBasis     = 買價 − L0（兩卡「初始投入/已投入權益」的唯一來源；可為負）
+ *   monthlyPayment  = 本息攤還月供（萬元）
+ */
+export interface ExistingHomeLoanResolved {
+  remainingToday: number;
+  remainingAtN: number;
+  equityBasis: number;
+  monthlyPayment: number;
+}
+
 /** 房產基本資料 */
 export interface PropertyData {
   propertyType: PropertyType;
@@ -250,6 +280,17 @@ export interface ScenarioData {
    * 使該行與母-基準的 loanBase 一致（成屋時 === purchasePrice → 不回歸）。不參與任何算術。
    */
   loanBasisPrice?: number;
+  /**
+   * 已持有年數覆寫（年；FEAT-001 / design §2）。既有房屋「甲案」貸款模型的 elapsedYears 來源：
+   * 當提供有限值時，calculateSellNow / calculateHoldAndRent 的攤還與稅率級距以此為準，
+   * 優先於 calculateHoldingYears(property.purchaseDate)。
+   *
+   * 目的（design §2、loan-contamination-investigation §9）：讓分析「與執行時刻無關」——
+   * 使用者明確輸入「已持有年數」，而非由 purchaseDate 與 now 之差浮動（避免 clock-dependent
+   * 的稅率級距跳動）。未提供（undefined / 非有限）→ 回退 calculateHoldingYears(purchaseDate)。
+   * 不改變任何既有 oracle（既有測試未設此欄位 → 走 purchaseDate 路徑）。
+   */
+  elapsedYearsOverride?: number;
 }
 
 // ===========================================
