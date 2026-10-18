@@ -510,6 +510,7 @@ function App() {
               result={result}
               holdingYears={scenarioData.holdingPeriodYears}
               alternativeInvestmentReturn={scenarioData.alternativeInvestmentReturn}
+              liquidity={effectiveLiquidity}
             />
 
             <ComparisonChart

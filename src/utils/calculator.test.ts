@@ -26,6 +26,7 @@ import {
   decideRecommendation,
   formatMoneyBreakdown,
   NEUTRAL_BAND_WAN,
+  buildRecommendationWithCaveat,
 } from './calculator'
 import { resolveGrowthRates, getScenarioAssumptions } from './predictor'
 import { HOUSE_TYPE_PROFILES } from './houseType'
@@ -2289,5 +2290,181 @@ describe('FEAT-002 — 通膨 CPI 接線（決策 #8）', () => {
     expect(gHigh.rentGrowthRate).toBe(gLow.rentGrowthRate)
     expect(gHigh.priceGrowthRate).toBe(3)
     expect(gHigh.rentGrowthRate).toBe(2)
+  })
+})
+
+// ===========================================
+// FEAT-003 — OUTPUT layer 1：N 年期末財富 SELL vs KEEP 對帳（單一貸款情境）
+// ===========================================
+//
+// 單一貸款情境（甲案）：直接以原始購屋結構 L0 餵引擎 financial.loanAmount，
+//   equityBasis = 買價 − L0 = 1000 − 800 = 200（兩卡初始投入唯一來源）。
+// 本層鎖定 FEAT-003 step-1 的對帳契約（以引擎恆等式而非 doc 的 1329.4 illustration）：
+//   (a) sellEW.endWealth ≈ sellEW.initialInvestment + sellNow.totalReturn（6 dp）
+//   (b) holdEW.endWealth(V1) ≈ holdEW.initialInvestment + holdAndRent.totalReturn（6 dp）
+//   (c) 兩側 initialInvestment === equityBasis（買價 − L0）
+//   (d) 可見分解行加總 == headline 期末財富（to the cent：恆等式 6 dp + 顯示層對帳）
+//   (e) 差額 = holdEW − sellEW；winner === decideRecommendation(sellEW, holdEW, band)
+//   (f) N 預設 5、range 1–30 可編輯（此處驗 N=1 與 N=30 邊界引擎皆有限、winner 一致可判）
+
+describe('FEAT-003 layer-1 — 期末財富 SELL vs KEEP 對帳（單一貸款情境，equityBasis=200）', () => {
+  // 單一貸款情境：canonical（買價1000 / L0=800 / 2.1% / 30y / 持有5 / N=5）。
+  const N = 5
+  const scenarioN: ScenarioData = { ...canonicalScenario, holdingPeriodYears: N }
+  const sellNow = calculateSellNow(canonicalProperty, canonicalFinancial, scenarioN, null)
+  const holdAndRent = calculateHoldAndRent(canonicalProperty, canonicalFinancial, scenarioN, null)
+  const sellEW = sellEndWealth(sellNow, scenarioN.alternativeInvestmentReturn, N)
+  const holdEW = holdEndWealth(holdAndRent, 'nominal', scenarioN.alternativeInvestmentReturn, N)
+  const equityBasis = canonicalProperty.purchasePrice - canonicalFinancial.loanAmount // 200
+
+  it('(c) 兩側 initialInvestment === equityBasis（買價 − L0 = 200）', () => {
+    expect(equityBasis).toBe(200)
+    expect(sellEW.initialInvestment).toBeCloseTo(200, 6)
+    expect(holdEW.initialInvestment).toBeCloseTo(200, 6)
+    // sellNow 的 initialInvestment 亦 === equityBasis（甲案：loanAmount = L0）
+    expect(sellNow.initialInvestment).toBeCloseTo(equityBasis, 6)
+  })
+
+  it('(a) SELL 恆等式：sellEW.endWealth ≈ initialInvestment + sellNow.totalReturn（6 dp）', () => {
+    expect(sellEW.endWealth).toBeCloseTo(sellEW.initialInvestment + sellNow.totalReturn, 6)
+  })
+
+  it('(b) HOLD V1 恆等式：holdEW.endWealth ≈ initialInvestment + holdAndRent.totalReturn（6 dp）', () => {
+    expect(holdEW.endWealth).toBeCloseTo(holdEW.initialInvestment + holdAndRent.totalReturn, 6)
+  })
+
+  it('(d) SELL 可見分解行加總 == headline 期末財富（引擎自我恆等式 6 dp）', () => {
+    // SELL headline = netProceeds × (1+alt/100)^N（引擎本質複利）
+    expect(sellEW.endWealth).toBeCloseTo(
+      sellNow.netProceeds * Math.pow(1 + scenarioN.alternativeInvestmentReturn / 100, N),
+      6,
+    )
+    // 可見卡片分解：淨收入拆項加總 == netProceeds（to the cent）
+    const reconstructedNetProceeds =
+      sellNow.estimatedSellingPrice -
+      sellNow.transactionCosts -
+      sellNow.remainingLoan -
+      sellNow.capitalGainsTax
+    expect(reconstructedNetProceeds).toBeCloseTo(sellNow.netProceeds, 6)
+    // 期末財富 breakdown 行（engine-sourced）value === sellEW.endWealth（6 dp）
+    const result = calculateAnalysis(canonicalProperty, canonicalFinancial, scenarioN, null)
+    const sellEwLine = result.sellNow.breakdown.lines.find((l) => l.id === 'sellNow.endWealth')!
+    expect(sellEwLine.value).toBeCloseTo(sellEW.endWealth, 6)
+  })
+
+  it('(d) HOLD 可見分解行加總 == headline 期末財富（propertyNetAtN + 名目淨租金，6 dp）', () => {
+    const propertyNetAtN =
+      holdAndRent.futureSellingPrice -
+      holdAndRent.futureTransactionCosts -
+      holdAndRent.futureCapitalGainsTax -
+      holdAndRent.remainingLoan
+    const netRentalCF =
+      holdAndRent.totalRentalIncome - holdAndRent.totalHoldingCosts - holdAndRent.totalInterestPaid
+    expect(holdEW.endWealth).toBeCloseTo(propertyNetAtN + netRentalCF, 6)
+    const result = calculateAnalysis(canonicalProperty, canonicalFinancial, scenarioN, null)
+    const holdEwLine = result.holdAndRent.breakdown.lines.find((l) => l.id === 'hold.endWealth')!
+    expect(holdEwLine.value).toBeCloseTo(holdEW.endWealth, 6)
+  })
+
+  it('(e) 差額 = holdEW − sellEW；winner === decideRecommendation(sellEW, holdEW, band)', () => {
+    const diff = holdEW.endWealth - sellEW.endWealth
+    const winner = decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)
+    if (diff > NEUTRAL_BAND_WAN) expect(winner).toBe('hold')
+    else if (diff < -NEUTRAL_BAND_WAN) expect(winner).toBe('sell')
+    else expect(winner).toBe('neutral')
+    // calculateAnalysis 的 recommendation 與此 winner 一致。
+    const result = calculateAnalysis(canonicalProperty, canonicalFinancial, scenarioN, null)
+    expect(result.recommendation).toBe(winner)
+  })
+
+  it('(f) N 預設 5、range 1–30 邊界：N=1 與 N=30 引擎皆有限、winner 可判', () => {
+    for (const n of [1, 30]) {
+      const scen = { ...canonicalScenario, holdingPeriodYears: n }
+      const s = calculateSellNow(canonicalProperty, canonicalFinancial, scen, null)
+      const h = calculateHoldAndRent(canonicalProperty, canonicalFinancial, scen, null)
+      const sEW = sellEndWealth(s, scen.alternativeInvestmentReturn, n)
+      const hEW = holdEndWealth(h, 'nominal', scen.alternativeInvestmentReturn, n)
+      expect(Number.isFinite(sEW.endWealth)).toBe(true)
+      expect(Number.isFinite(hEW.endWealth)).toBe(true)
+      // 恆等式在任一 N 皆成立（6 dp）
+      expect(sEW.endWealth).toBeCloseTo(sEW.initialInvestment + s.totalReturn, 6)
+      expect(hEW.endWealth).toBeCloseTo(hEW.initialInvestment + h.totalReturn, 6)
+      const rec = decideRecommendation(sEW, hEW, NEUTRAL_BAND_WAN)
+      expect(['sell', 'hold', 'neutral']).toContain(rec)
+    }
+  })
+})
+
+// ===========================================
+// FEAT-003 — OUTPUT layer 3：綜合建議 = 財務贏家 + 紅燈非翻轉 WARNING（決策 #7）
+// ===========================================
+//
+// buildRecommendationWithCaveat(sellEW, holdEW, light, band)：
+//   - recommendation = decideRecommendation(sellEW, holdEW, band)（財務贏家；中性區間保留；非有限→neutral）
+//   - 紅燈 + recommendation==='sell' → 附明確 WARNING（含「脫手不易」/「變現時間」/「折價風險」），
+//     但**不翻轉** recommendation（仍 'sell'）。
+//   - 黃燈 → 可選輕提醒 caveat（非 WARNING）。
+//   - 中性 → 可柔性引用燈號。
+//   - reason 同時引用財務差額與燈號。
+
+describe('FEAT-003 layer-3 — 綜合建議 + 非翻轉紅燈 WARNING（決策 #7）', () => {
+  const sell = (v: number) => ({ endWealth: v, initialInvestment: 200, cagr: 0 })
+
+  it('財務贏家：diff > +band → hold；diff < −band → sell；|diff| ≤ band → neutral', () => {
+    expect(buildRecommendationWithCaveat(sell(500), sell(520), 'green', NEUTRAL_BAND_WAN).recommendation).toBe('hold')
+    expect(buildRecommendationWithCaveat(sell(500), sell(480), 'green', NEUTRAL_BAND_WAN).recommendation).toBe('sell')
+    expect(buildRecommendationWithCaveat(sell(500), sell(505), 'green', NEUTRAL_BAND_WAN).recommendation).toBe('neutral')
+  })
+
+  it('非有限 endWealth → neutral（fail toward 不下強烈建議）', () => {
+    expect(buildRecommendationWithCaveat(sell(NaN), sell(500), 'red', NEUTRAL_BAND_WAN).recommendation).toBe('neutral')
+    expect(buildRecommendationWithCaveat(sell(500), sell(Infinity), 'red', NEUTRAL_BAND_WAN).recommendation).toBe('neutral')
+  })
+
+  it('recommendation==="sell" + 紅燈 → main 仍 "sell"（不翻轉）且 WARNING 存在', () => {
+    // diff = 480 − 500 = −20 < −10 → sell。
+    const out = buildRecommendationWithCaveat(sell(500), sell(480), 'red', NEUTRAL_BAND_WAN)
+    expect(out.recommendation).toBe('sell') // 絕不翻轉
+    expect(out.warning).not.toBeNull()
+    expect(out.warning!).toMatch(/脫手不易|變現時間|折價風險/)
+  })
+
+  it('recommendation==="sell" + 綠燈 → 無 WARNING', () => {
+    const out = buildRecommendationWithCaveat(sell(500), sell(480), 'green', NEUTRAL_BAND_WAN)
+    expect(out.recommendation).toBe('sell')
+    expect(out.warning).toBeNull()
+  })
+
+  it('紅燈但 recommendation==="hold" → 無 sell-WARNING（紅燈只在建議賣時加變現警語）', () => {
+    // diff = 520 − 500 = +20 > +10 → hold。紅燈不該對 hold 加「脫手不易」WARNING。
+    const out = buildRecommendationWithCaveat(sell(500), sell(520), 'red', NEUTRAL_BAND_WAN)
+    expect(out.recommendation).toBe('hold')
+    expect(out.warning).toBeNull()
+  })
+
+  it('黃燈 + sell → 無硬 WARNING，但有輕提醒 caveat', () => {
+    const out = buildRecommendationWithCaveat(sell(500), sell(480), 'yellow', NEUTRAL_BAND_WAN)
+    expect(out.recommendation).toBe('sell')
+    expect(out.warning).toBeNull()
+    expect(out.caveat).not.toBeNull()
+  })
+
+  it('reason 同時引用財務差額與燈號（決策 #7）', () => {
+    const out = buildRecommendationWithCaveat(sell(500), sell(480), 'red', NEUTRAL_BAND_WAN)
+    // 差額（金額）與燈號文字都在 reason 中。
+    expect(out.reason).toMatch(/差額|萬/)
+    expect(out.reason).toMatch(/流動性|燈號|紅|脫手/)
+  })
+
+  it('紅燈 never flips winner：掃描 sell/hold/neutral 三種財務結果，紅燈皆不改 recommendation', () => {
+    const cases: Array<[number, 'sell' | 'hold' | 'neutral']> = [
+      [480, 'sell'],
+      [520, 'hold'],
+      [505, 'neutral'],
+    ]
+    for (const [holdVal, expected] of cases) {
+      const out = buildRecommendationWithCaveat(sell(500), sell(holdVal), 'red', NEUTRAL_BAND_WAN)
+      expect(out.recommendation).toBe(expected)
+    }
   })
 })

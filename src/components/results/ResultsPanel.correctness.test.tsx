@@ -735,3 +735,100 @@ describe('鑑價基準（Part A）+ 自備款/雜費（Part B）— design §12.
     expect(screen.queryByTestId('line-presaleFunding')).toBeNull()
   })
 })
+
+// ===========================================
+// FEAT-003 — OUTPUT layer 2（評分卡燈號）+ layer 3（綜合建議 + 非翻轉紅燈 WARNING）
+// ===========================================
+//
+// layer 2：讀 ResultsPanel 的 liquidity prop（effectiveLiquidity）→ scorecard.resolveLiquidityScorecard
+//   → 渲染 green/yellow/red 燈號 + 文字標籤；**不含任何貨幣數字**；無 資金彈性/房東心力（決策 #5）。
+// layer 3：綜合建議 = 財務期末財富贏家；紅燈 + 建議賣 → 附非翻轉 WARNING（決策 #7）。
+// 元件不做算術：燈號由 scorecard.ts 純函數算、建議由 buildRecommendationWithCaveat 純函數算。
+
+/** 以指定欄位建立最小 LiquidityResolved（component 層 fixture）。 */
+function liqFix(partial: Partial<LiquidityResolved>): LiquidityResolved {
+  return {
+    score: null,
+    discountPct: 0,
+    discountFactor: 1,
+    transactionCount: null,
+    cityDistrictN: 0,
+    transactionYear: 114,
+    applied: false,
+    noSignal: false,
+    ...partial,
+  }
+}
+
+describe('FEAT-003 — layer-2 評分卡燈號 render（決策 #4/#5）', () => {
+  // msg-8 fixture（−2% 房價 → 建議賣），搭不同 liquidity 驗燈號。
+  const result = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+
+  it('red（noSignal=true）→ 燈號 red + 「資料不足」標籤', () => {
+    const liquidity = liqFix({ score: 1.0, noSignal: true, cityDistrictN: 1 })
+    render(
+      <ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} liquidity={liquidity} />,
+    )
+    const light = screen.getByTestId('scorecard-liquidity-light')
+    expect(light.getAttribute('data-light')).toBe('red')
+    expect(screen.getByTestId('scorecard-liquidity-label').textContent).toContain('資料不足')
+  })
+
+  it('green（score 0.9，有信號）→ 燈號 green', () => {
+    const liquidity = liqFix({ score: 0.9, noSignal: false, cityDistrictN: 12 })
+    render(
+      <ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} liquidity={liquidity} />,
+    )
+    expect(screen.getByTestId('scorecard-liquidity-light').getAttribute('data-light')).toBe('green')
+  })
+
+  it('yellow（score 0.5，有信號）→ 燈號 yellow', () => {
+    const liquidity = liqFix({ score: 0.5, noSignal: false, cityDistrictN: 12 })
+    render(
+      <ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} liquidity={liquidity} />,
+    )
+    expect(screen.getByTestId('scorecard-liquidity-light').getAttribute('data-light')).toBe('yellow')
+  })
+
+  it('評分卡區塊不含貨幣數字，且不含「資金彈性」「房東心力」（決策 #5）', () => {
+    const liquidity = liqFix({ score: 0.9, noSignal: false, cityDistrictN: 12 })
+    render(
+      <ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} liquidity={liquidity} />,
+    )
+    const card = screen.getByTestId('scorecard')
+    expect(card.textContent ?? '').not.toMatch(/萬|元/)
+    expect(card.textContent ?? '').not.toContain('資金彈性')
+    expect(card.textContent ?? '').not.toContain('房東心力')
+  })
+
+  it('liquidity prop 未提供 → 評分卡 ABSENT（不渲染燈號）', () => {
+    render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
+    expect(screen.queryByTestId('scorecard')).toBeNull()
+  })
+})
+
+describe('FEAT-003 — layer-3 綜合建議 + 非翻轉紅燈 WARNING render（決策 #7）', () => {
+  // msg-8（−2% 房價）→ 財務建議「賣」。
+  const sellResult = calculateAnalysis(msg8Property, msg8Financial, msg8Scenario, null)
+
+  it('建議賣 + 紅燈 → 綜合建議仍為「賣」且 WARNING 區塊可見（非翻轉）', () => {
+    expect(sellResult.recommendation).toBe('sell')
+    const liquidity = liqFix({ score: 0.1, noSignal: false, cityDistrictN: 12 }) // red
+    render(
+      <ResultsPanel result={sellResult} holdingYears={5} alternativeInvestmentReturn={5} liquidity={liquidity} />,
+    )
+    const main = screen.getByTestId('recommendation-main')
+    // 主結論仍是賣（不翻轉）
+    expect(main.textContent ?? '').toMatch(/賣|出售/)
+    const warning = screen.getByTestId('recommendation-warning')
+    expect(warning.textContent ?? '').toMatch(/脫手不易|變現時間|折價風險/)
+  })
+
+  it('建議賣 + 綠燈 → 無 WARNING 區塊', () => {
+    const liquidity = liqFix({ score: 0.9, noSignal: false, cityDistrictN: 12 }) // green
+    render(
+      <ResultsPanel result={sellResult} holdingYears={5} alternativeInvestmentReturn={5} liquidity={liquidity} />,
+    )
+    expect(screen.queryByTestId('recommendation-warning')).toBeNull()
+  })
+})

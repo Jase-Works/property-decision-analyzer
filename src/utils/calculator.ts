@@ -20,6 +20,7 @@ import type {
   ExistingHomeLoanResolved,
 } from '../types';
 import { resolveExpectedSellingPrice } from './liquidity';
+import type { LiquidityLight } from './scorecard';
 
 /**
  * 共用金額格式化（萬元，預設 1 dp），與 ResultsPanel.formatMoney 的捨入一致。
@@ -1024,6 +1025,83 @@ export function decideRecommendation(
   if (diff > neutralBandWan) return 'hold';
   if (diff < -neutralBandWan) return 'sell';
   return 'neutral';
+}
+
+/**
+ * 綜合建議 + 流動性燈號 caveat（FEAT-003 OUTPUT layer 3；決策 #7）。
+ *
+ * 主結論 = decideRecommendation(sellEW, holdEW, band)（財務期末財富贏家；中性區間保留；
+ * 任一 endWealth 非有限 → neutral）。**流動性燈號絕不翻轉主結論**，只附加說明：
+ *
+ *   - recommendation==='sell' + light==='red'
+ *       → 附明確 WARNING「脫手不易…變現時間/折價風險高」（建議賣但提醒變現不易）。
+ *   - recommendation==='sell' + light==='yellow'
+ *       → 附輕提醒 caveat（非硬 WARNING）。
+ *   - light==='red' 但 recommendation!=='sell'（hold/neutral）
+ *       → 不附 sell-WARNING（紅燈「脫手不易」只在建議賣時才有決策意義）。
+ *   - recommendation==='neutral'
+ *       → 可柔性引用燈號（caveat）。
+ *
+ * reason 同時引用「財務差額」與「燈號」，使使用者理解建議來自財務、而風險提醒來自流動性。
+ * 純函數、確定性；不做任何算術決定主結論以外的事（anti-override 契約）。
+ */
+export interface RecommendationWithCaveat {
+  recommendation: 'sell' | 'hold' | 'neutral';
+  /** 硬警告（僅 sell + 紅燈時非 null）：明確提醒變現不易，但不翻轉建議。 */
+  warning: string | null;
+  /** 輕提醒（黃燈 sell、或中性引用燈號時非 null）；非 WARNING 等級。 */
+  caveat: string | null;
+  /** 建議理由：同時引用財務差額與燈號（決策 #7）。 */
+  reason: string;
+}
+
+export function buildRecommendationWithCaveat(
+  sellEW: EndWealthResult,
+  holdEW: EndWealthResult,
+  light: LiquidityLight,
+  neutralBandWan: number
+): RecommendationWithCaveat {
+  const recommendation = decideRecommendation(sellEW, holdEW, neutralBandWan);
+  const diff = holdEW.endWealth - sellEW.endWealth; // >0 偏持有、<0 偏賣
+  const diffAbsStr = Number.isFinite(diff) ? `${f(Math.abs(diff))} 萬` : '—';
+
+  // 燈號文字（供 reason 引用；不含金額）。
+  const lightText =
+    light === 'red' ? '流動性紅燈（脫手不易）'
+      : light === 'yellow' ? '流動性黃燈（脫手速度普通）'
+        : '流動性綠燈（相對易脫手）';
+
+  let warning: string | null = null;
+  let caveat: string | null = null;
+
+  if (recommendation === 'sell') {
+    if (light === 'red') {
+      // 非翻轉 WARNING（決策 #7）：建議仍為「賣」，但明確提醒變現風險。
+      warning =
+        '⚠️ 財務上傾向現在賣出，但此區流動性為紅燈：脫手不易，變現時間／折價風險高。' +
+        '建議保留彈性、預留較長銷售期，或評估降價求現的成本後再決定出售時點。';
+    } else if (light === 'yellow') {
+      caveat = '此區流動性為黃燈，脫手速度普通；建議預留合理銷售期。';
+    }
+  } else if (recommendation === 'neutral') {
+    // 中性可柔性引用燈號（非硬 WARNING）。
+    if (light === 'red') {
+      caveat = '財務上兩案接近（落在中性區間）；若考慮出售，提醒此區流動性為紅燈、脫手不易。';
+    } else if (light === 'yellow') {
+      caveat = '財務上兩案接近（落在中性區間）；此區流動性為黃燈，脫手速度普通。';
+    }
+  }
+
+  // 理由：同時引用財務差額與燈號（決策 #7）。
+  const financialReason =
+    recommendation === 'hold'
+      ? `財務期末財富：持有較高（差額 ${diffAbsStr}）`
+      : recommendation === 'sell'
+        ? `財務期末財富：現在賣出較高（差額 ${diffAbsStr}）`
+        : `財務期末財富：兩案差額 ${diffAbsStr}，落在中性區間 ±${neutralBandWan} 萬`;
+  const reason = `${financialReason}；${lightText}。`;
+
+  return { recommendation, warning, caveat, reason };
 }
 
 /**

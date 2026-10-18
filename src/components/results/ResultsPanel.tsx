@@ -4,8 +4,10 @@
  */
 
 import { useState } from 'react';
-import type { AnalysisResult, CardBreakdown, FormulaLine } from '../../types';
-import { ArrowRight, Building, Wallet, Calculator, Info, ChevronDown } from 'lucide-react';
+import type { AnalysisResult, CardBreakdown, FormulaLine, LiquidityResolved } from '../../types';
+import { ArrowRight, Building, Wallet, Calculator, Info, ChevronDown, AlertTriangle } from 'lucide-react';
+import { resolveLiquidityScorecard } from '../../utils/scorecard';
+import { buildRecommendationWithCaveat, NEUTRAL_BAND_WAN } from '../../utils/calculator';
 
 interface ResultsPanelProps {
   result: AnalysisResult | null;
@@ -16,6 +18,13 @@ interface ResultsPanelProps {
    * 此 prop 不參與任何算術。
    */
   alternativeInvestmentReturn: number;
+  /**
+   * 已解析的流動性結果（FEAT-003 layer 2/3；可選）。提供時渲染「最小風險評分卡」
+   * （流動性燈號，決策 #4/#5）與綜合建議的非翻轉紅燈 WARNING（決策 #7）。
+   * 燈號與建議由純函數（scorecard.ts / buildRecommendationWithCaveat）算出，元件只 render。
+   * 未提供 → 評分卡/綜合建議層不渲染（向後相容既有 DOM）。
+   */
+  liquidity?: LiquidityResolved;
 }
 
 /**
@@ -113,7 +122,7 @@ function lineOf(breakdown: CardBreakdown, id: string): FormulaLine | undefined {
   return breakdown.lines.find((l) => l.id === id);
 }
 
-export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn }: ResultsPanelProps) {
+export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn, liquidity }: ResultsPanelProps) {
   if (!result) {
     return (
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-8">
@@ -128,6 +137,15 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
 
   const { sellNow, holdAndRent, recommendation, breakEvenYears, sellEndWealth, holdEndWealth } = result;
   const isSellBetter = recommendation === 'sell';
+
+  // FEAT-003 layer 2/3（決策 #4/#5/#7）：評分卡燈號 + 綜合建議（含非翻轉紅燈 WARNING）。
+  // 兩者皆由純函數算出（scorecard.ts / buildRecommendationWithCaveat），元件只 render（不做算術）。
+  // liquidity 未提供 → 不渲染此兩層（向後相容）。
+  const scorecard = liquidity ? resolveLiquidityScorecard(liquidity) : null;
+  const recWithCaveat =
+    scorecard
+      ? buildRecommendationWithCaveat(sellEndWealth, holdEndWealth, scorecard.light, NEUTRAL_BAND_WAN)
+      : null;
 
   // 期末財富 headline（design §5）：值一律讀引擎 EndWealthResult（anti-drift，元件不做算術）。
   // CAGR 以引擎 breakdown 行（sellNow.endWealthCagr / hold.endWealthCagr）純 render。
@@ -168,6 +186,81 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
           )}
         </div>
       </div>
+
+      {/* FEAT-003 layer 2 — 最小風險評分卡（流動性燈號；決策 #4/#5）。
+          只讀 scorecard（純函數）→ 燈號 + 文字標籤；不含任何貨幣數字；
+          不含 資金彈性/房東心力。liquidity 未提供 → 整段不渲染。 */}
+      {scorecard && (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5" data-testid="scorecard">
+          <h3 className="font-medium text-gray-900 mb-3 text-sm">風險評分卡</h3>
+          <div className="flex items-start gap-3">
+            <span
+              data-testid="scorecard-liquidity-light"
+              data-light={scorecard.light}
+              aria-label={`流動性燈號：${scorecard.light}`}
+              className={`mt-0.5 inline-block w-3.5 h-3.5 rounded-full shrink-0 ${
+                scorecard.light === 'green'
+                  ? 'bg-green-500'
+                  : scorecard.light === 'yellow'
+                    ? 'bg-amber-400'
+                    : 'bg-red-500'
+              }`}
+            />
+            <div>
+              <p className="text-sm font-medium text-gray-800">
+                流動性（脫手難易）
+                <span
+                  className={`ml-2 text-xs font-semibold ${
+                    scorecard.light === 'green'
+                      ? 'text-green-600'
+                      : scorecard.light === 'yellow'
+                        ? 'text-amber-600'
+                        : 'text-red-600'
+                  }`}
+                >
+                  {scorecard.light === 'green' ? '綠燈' : scorecard.light === 'yellow' ? '黃燈' : '紅燈'}
+                </span>
+              </p>
+              <p className="text-xs text-gray-500 mt-0.5" data-testid="scorecard-liquidity-label">
+                {scorecard.label}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FEAT-003 layer 3 — 綜合建議（財務贏家 + 非翻轉紅燈 WARNING；決策 #7）。
+          主結論一律為財務期末財富贏家（recWithCaveat.recommendation，由純函數算，紅燈不翻轉）；
+          紅燈 + 建議賣 → 顯示 WARNING 區塊。liquidity 未提供 → 不渲染。 */}
+      {recWithCaveat && (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5" data-testid="recommendation">
+          <h3 className="font-medium text-gray-900 mb-2 text-sm">綜合建議</h3>
+          <p className="text-lg font-semibold text-gray-900" data-testid="recommendation-main">
+            {recWithCaveat.recommendation === 'sell'
+              ? '🏠 綜合建議：現在出售'
+              : recWithCaveat.recommendation === 'hold'
+                ? '🔑 綜合建議：持有出租'
+                : '⚖️ 綜合建議：兩案接近（中性）'}
+          </p>
+          <p className="text-xs text-gray-500 mt-1" data-testid="recommendation-reason">
+            {recWithCaveat.reason}
+          </p>
+          {recWithCaveat.warning && (
+            <div
+              className="mt-3 flex items-start gap-2 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+              data-testid="recommendation-warning"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+              <p className="text-xs text-red-700">{recWithCaveat.warning}</p>
+            </div>
+          )}
+          {!recWithCaveat.warning && recWithCaveat.caveat && (
+            <p className="mt-2 text-xs text-amber-600" data-testid="recommendation-caveat">
+              {recWithCaveat.caveat}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* 房屋類型 / 貸款方案 / 混合貸款（design §5；engine-sourced，純 render，anti-drift）。
           僅在 App 有 thread 房屋類型/貸款方案時出現（breakdown 無該行則不 render）。 */}
