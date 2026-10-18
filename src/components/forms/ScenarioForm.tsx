@@ -272,28 +272,10 @@ export function ScenarioForm({
               </p>
             </div>
 
-            {/* 通膨率 */}
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                通膨率（%）
-              </label>
-              <input
-                type="number"
-                value={data.inflationRate ?? ''}
-                onChange={(e) => handleChange('inflationRate', parseFloat(e.target.value) || 0)}
-                placeholder="例如：2"
-                step="0.1"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                台灣長期平均約 1-2%
-              </p>
-              {/* 連通矩陣 #13（design §6）：通膨率目前未直接進入試算，誠實標示為參考用，
-                  不假裝連通（房價/租金年增率才是驅動值）。 */}
-              <p className="text-xs text-amber-600 mt-0.5">
-                此欄目前僅供參考，未直接進入試算（房價/租金年增率才是驅動值）
-              </p>
-            </div>
+            {/* 通膨率（CPI）欄位已移除（決策 #8 / design §3.3）：CPI 單一來源 = 下方「成長率來源」
+                切到「用總體情境假設模型」後的 MacroAssumptionsEditor.cpiGrowthRate。macro 模式下
+                CPI 透過 β1·CPI/γ1·CPI 進入房價/租金年增率（what-if，非 inert、非預測）；manual
+                模式該 CPI 不覆寫手填年增率（誠實不生效）。此處不再並存第二個 inflationRate 欄位。 */}
 
             {/* 股市報酬率 */}
             <div>
@@ -447,7 +429,6 @@ export function ScenarioForm({
                 ...data,
                 priceGrowthRate: 3,
                 rentGrowthRate: 2,
-                inflationRate: 2,
                 alternativeInvestmentReturn: 5,
               })}
               className="px-3 py-1.5 text-sm bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 transition-colors"
@@ -460,7 +441,6 @@ export function ScenarioForm({
                 ...data,
                 priceGrowthRate: 1,
                 rentGrowthRate: 1,
-                inflationRate: 2,
                 alternativeInvestmentReturn: 5,
               })}
               className="px-3 py-1.5 text-sm bg-gray-50 text-gray-700 rounded-lg hover:bg-gray-100 transition-colors"
@@ -473,7 +453,6 @@ export function ScenarioForm({
                 ...data,
                 priceGrowthRate: -2,
                 rentGrowthRate: 0,
-                inflationRate: 2,
                 alternativeInvestmentReturn: 5,
               })}
               className="px-3 py-1.5 text-sm bg-red-50 text-red-700 rounded-lg hover:bg-red-100 transition-colors"

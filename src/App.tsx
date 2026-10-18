@@ -59,13 +59,20 @@ const defaultFinancialData: FinancialData = {
   annualInsurance: 0,
   expectedMonthlyRent: 0,
   vacancyRate: 5,
+  // FEAT-002 UI 預帶（design §3.1 / FR-F4/FR-F8；system suggests, user-editable）：
+  // 維修 1%/年（基數＝今日現值）、出租所得稅預設開啟（邊際稅率 5%、課稅比例 100%）。
+  // 引擎 absent 慣例為中性（0/off），故預帶值由此 App 初始 state 提供，使用者可編輯／關閉。
+  annualMaintenanceRatePct: 1,
+  rentalIncomeTaxEnabled: true,
+  rentalIncomeTaxRatePct: 5,
+  rentalIncomeTaxableRatio: 1,
 };
 
 const defaultScenarioData: ScenarioData = {
   holdingPeriodYears: 5,
   priceGrowthRate: 2,
   rentGrowthRate: 1,
-  inflationRate: 2,
+  // FEAT-002（決策 #8）：inflationRate 欄位已移除；CPI 單一來源＝macroAssumptions.cpiGrowthRate。
   alternativeInvestmentReturn: 5,
 };
 // 流動性折價預設設定（具名常數來源，見 utils/liquidity.ts）

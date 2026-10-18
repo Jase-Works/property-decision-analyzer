@@ -206,6 +206,29 @@ export interface FinancialData {
    * 不進前瞻 end-wealth / initialInvestment / 建議 / 年化 / 損益兩平（design §7.1/FR-B4）。
    */
   otherPurchaseCostsWan?: number;
+
+  // ── FEAT-002 新增 KEEP 貨幣化因子（design §3.1 / FR-F4 / FR-F8） ──
+  //
+  // 引擎慣例（與 FEAT-001 elapsedYearsOverride 一致）：**欄位未提供（undefined）→ 引擎視為中性
+  // （維修 0%、出租所得稅關閉）**，使既有未設此欄位的 oracle 測試逐字不變（無聲漂移保護）。
+  // 「預設 1%/年、預設開啟」屬 **UI 預帶語意**（App 初始 state / FinancialForm 預帶），非引擎
+  // absent 行為；system suggests / user-editable（requirements FR-F4/FR-F8、§257/§258）。
+
+  /**
+   * 維修／修繕費率（%/年，基數為「今日現值」；design §3.1 / FR-F4）。
+   * 年維修費 = 今日現值 × annualMaintenanceRatePct/100，併入 KEEP 年持有成本
+   * （calculateAnnualHoldingCosts）。UI 預帶 1；引擎 absent → 0（中性）。使用者可編輯。
+   */
+  annualMaintenanceRatePct?: number;
+  /**
+   * 出租所得稅是否開啟（design §3.1 / FR-F8）。UI 預帶 true（預設開啟）；引擎 absent → 關閉（中性）。
+   * 開啟時 KEEP 逐年扣 出租所得稅 = 有效年租_y × 邊際稅率 × 課稅比例，使用者可關閉／改率。
+   */
+  rentalIncomeTaxEnabled?: boolean;
+  /** 綜所稅邊際稅率（%；design §3.1）。UI 預帶 5；引擎讀取，absent → 0。 */
+  rentalIncomeTaxRatePct?: number;
+  /** 課稅比例（0..1；租金收入計入課稅所得的比例；design §3.1）。UI 預帶 1；引擎讀取，absent → 0。 */
+  rentalIncomeTaxableRatio?: number;
 }
 
 // ===========================================
@@ -217,7 +240,8 @@ export interface ScenarioData {
   holdingPeriodYears: number;        // 持有年數
   priceGrowthRate: number;           // 房價年增率（%）
   rentGrowthRate: number;            // 租金年增率（%）
-  inflationRate: number;             // 通膨率（%）
+  // 通膨率（CPI）單一來源為 MacroAssumptions.cpiGrowthRate（決策 #8；舊 inflationRate 欄位已移除）。
+  // macro 成長模式下 CPI 透過 resolveGrowthRates 進入房價/租金年增率；manual 模式不覆寫手填值。
   alternativeInvestmentReturn: number; // 替代投資報酬率（%）
   /**
    * 流動性折價解析結果（可選）。由 marketData + LiquiditySettings 透過
@@ -317,6 +341,17 @@ export interface LiquidityResolved {
   cityDistrictN: number;       // 參與排名的區數（供 UI 揭露）
   transactionYear: number;     // ROC 年
   applied: boolean;            // 是否真的套用了折價（enabled && score!=null && discountPct>0）
+  /**
+   * no-signal（資料不足／無信號）旗標（決策 #4 / design-review F-1；FEAT-002）。
+   * true ⟺ score===null || cityDistrictN<=1 || uniform(max===min over counts)。
+   *
+   * 設定點必須在「counts 仍在 scope」之處（唯一能判 max===min 的地方）：resolveLiquidity 的
+   * 主回傳與 city-miss early-return、resolveLiquidityByType.fromCounts 與 noSignal() 基底。
+   * 評分卡燈號端一律據此歸紅（「資料不足」），**不得**從 score 的數值反推 uniform
+   * （因 uniform 與「選定區為真·最高百分位」皆回 score=1.0，二義不可分）。
+   * 折價算術完全不受影響（仍 fail-toward-no-penalty：uniform→score 1.0→折價 0%）。
+   */
+  noSignal: boolean;
   /**
    * 件數來源基準（D5，design §4.3；可選，未提供＝沿用整合前的不分類型行為）：
    *   - 'byType'：以選定 main_use 的 per-district 件數排名（型別化成功）。

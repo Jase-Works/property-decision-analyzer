@@ -243,15 +243,61 @@ export function calculateTransactionCosts(sellingPrice: number): number {
 }
 
 /**
- * 計算年度持有成本
+ * 計算年度持有成本（含維修費；FEAT-002 / design §3.1 / FR-F4）。
+ *
+ * `annualHoldingCosts = 管理費×12/1e4 + 房屋稅/1e4 + 地價稅/1e4 + 保險/1e4 + 維修費`，
+ * 其中 `維修費 = 今日現值 × annualMaintenanceRatePct/100`。維修費為「以今日現值為基數」
+ * 的固定年成本（不隨房價成長逐年變），與出租所得稅（rent-dependent，於 calculateHoldAndRent
+ * 逐年計）分離——故本函數不含出租所得稅。
+ *
+ * **引擎 absent 慣例**：`financial.annualMaintenanceRatePct` 未提供（undefined）→ 維修 0
+ *（中性，重現既有行為）；「預設 1%」為 UI 預帶（App 初始 state），非引擎 absent 行為，
+ * 使既有未設此欄位的 oracle 測試逐字不變（無聲漂移保護，與 FEAT-001 一致）。
+ *
+ * @param financial 財務資料（讀取既有成本 + annualMaintenanceRatePct）
+ * @param currentValue 今日現值（萬元；維修費基數）。未提供 → 0（維修 0，退回純基本成本）。
  */
-export function calculateAnnualHoldingCosts(financial: FinancialData): number {
+export function calculateAnnualHoldingCosts(
+  financial: FinancialData,
+  currentValue: number = 0
+): number {
   const managementFee = financial.monthlyManagementFee * 12 / 10000; // 轉萬元
   const propertyTax = financial.annualPropertyTax / 10000;
   const landTax = financial.annualLandTax / 10000;
   const insurance = financial.annualInsurance / 10000;
-  
-  return managementFee + propertyTax + landTax + insurance;
+  const maintenanceRatePct = financial.annualMaintenanceRatePct ?? 0;
+  const maintenance = currentValue * maintenanceRatePct / 100;
+
+  return managementFee + propertyTax + landTax + insurance + maintenance;
+}
+
+/**
+ * 單年維修費（萬元；design §3.1 / FR-F4）= 今日現值 × 維修%/100。
+ * 供 breakdown 的 keep.maintenance per-year 因子行（absent rate → 0）。
+ */
+export function calculateAnnualMaintenance(
+  financial: FinancialData,
+  currentValue: number
+): number {
+  const maintenanceRatePct = financial.annualMaintenanceRatePct ?? 0;
+  return currentValue * maintenanceRatePct / 100;
+}
+
+/**
+ * 單年出租所得稅（萬元；design §3.1 / FR-F8）= 有效年租 × 邊際稅率 × 課稅比例。
+ *
+ * **引擎 absent 慣例**：`rentalIncomeTaxEnabled` 未提供或 false → 稅 0（中性）。
+ * 開啟時以 rentalIncomeTaxRatePct（%）與 rentalIncomeTaxableRatio（0..1）計；兩者 absent → 0。
+ * 「預設開啟 + 預帶 5% / 100%」為 UI 預帶語意，非引擎 absent 行為。
+ */
+export function calculateAnnualRentalIncomeTax(
+  financial: FinancialData,
+  effectiveAnnualRent: number
+): number {
+  if (financial.rentalIncomeTaxEnabled !== true) return 0;
+  const ratePct = financial.rentalIncomeTaxRatePct ?? 0;
+  const taxableRatio = financial.rentalIncomeTaxableRatio ?? 0;
+  return effectiveAnnualRent * (ratePct / 100) * taxableRatio;
 }
 
 /**
@@ -549,19 +595,31 @@ export function calculateHoldAndRent(
   marketData: MarketData | null
 ): HoldAndRentResult {
   const years = scenario.holdingPeriodYears;
-  
-  // 累計持有成本（年持有成本於下方逐年淨租金也會用到）
-  const annualHoldingCosts = calculateAnnualHoldingCosts(financial);
-  const totalHoldingCosts = annualHoldingCosts * years;
+
+  // 今日現值 basis（design §5.1 precedence：user > mcp > growth）——先解析，供維修費基數
+  // （FEAT-002：維修費 = 今日現值 × 維修%/100）與下方未來售價成長共用同一 current-price basis。
+  const resolved = resolveExpectedSellingPrice(
+    scenario.userExpectedSellingPrice,
+    marketData,
+    property
+  );
+  const currentPrice = resolved.price !== null ? resolved.price : property.purchasePrice;
+
+  // 年持有成本（含維修費；FEAT-002）：維修費 = 今日現值 × 維修%/100（absent rate → 0，中性）。
+  // 出租所得稅（rent-dependent）於下方逐年計、累加進 totalHoldingCosts（故 headline 恆等式
+  // 的「− totalHoldingCosts」自動涵蓋維修與出租所得稅；稅 absent → 0 → 既有 oracle 不變）。
+  const annualHoldingCosts = calculateAnnualHoldingCosts(financial, currentPrice);
+  const annualMaintenance = calculateAnnualMaintenance(financial, currentPrice);
 
   // 持有至今年數（供逐年利息的攤還表基準；FEAT-001：優先 scenario.elapsedYearsOverride）
   const currentHoldingYears = resolveElapsedYears(property, scenario);
 
   // 計算累計租金收入（考慮年增率）＋逐年淨租金現金流（design §1.5；供 holdEndWealth V2）。
-  //   逐年淨租金 CF_y = 有效年租_y − 年持有成本 − 第 y 年利息。
+  //   逐年淨租金 CF_y = 有效年租_y − 年持有成本(含維修) − 出租所得稅_y − 第 y 年利息。
   //   第 y 年利息 = 第 y 年房貸付款(= monthlyPayment×12) − 第 y 年本金償還，
   //   本金償還由攤還表 calculateRemainingPrincipal(currentHoldingYears+y−1 → +y) 的差推得
   //   （攤還表導出，非等額年金近似；NIT-2）。
+  //   出租所得稅_y = 有效年租_y × 邊際稅率 × 課稅比例（enabled 時；FEAT-002 / FR-F8）。
   const monthlyPayment = calculateMonthlyPayment(
     financial.loanAmount,
     financial.loanInterestRate,
@@ -569,11 +627,17 @@ export function calculateHoldAndRent(
   );
   const annualMortgagePayment = monthlyPayment * 12;
   let totalRentalIncome = 0;
+  let totalRentalIncomeTax = 0; // FEAT-002：累計出租所得稅（併入 totalHoldingCosts）
+  let firstYearRentalIncomeTax = 0; // 供 keep.rentalIncomeTax per-year 因子行（有效首年年租基準）
   let currentMonthlyRent = financial.expectedMonthlyRent;
   const yearlyNetRentalCF: number[] = [];
   for (let year = 1; year <= years; year++) {
     const annualRent = calculateEffectiveAnnualRent(currentMonthlyRent, financial.vacancyRate);
     totalRentalIncome += annualRent;
+    // 出租所得稅_y（FEAT-002 / FR-F8）：有效年租_y × 邊際稅率 × 課稅比例（absent/off → 0）。
+    const yearRentalIncomeTax = calculateAnnualRentalIncomeTax(financial, annualRent);
+    totalRentalIncomeTax += yearRentalIncomeTax;
+    if (year === 1) firstYearRentalIncomeTax = yearRentalIncomeTax;
     // 第 year 年利息（攤還表導出的逐年本金差）
     const principalStart = calculateRemainingPrincipal(
       financial.loanAmount,
@@ -589,10 +653,14 @@ export function calculateHoldAndRent(
     );
     const yearPrincipalRepaid = principalStart - principalEnd;
     const yearInterest = annualMortgagePayment - yearPrincipalRepaid;
-    yearlyNetRentalCF.push(annualRent - annualHoldingCosts - yearInterest);
+    yearlyNetRentalCF.push(annualRent - annualHoldingCosts - yearRentalIncomeTax - yearInterest);
     currentMonthlyRent *= (1 + scenario.rentGrowthRate / 100);
   }
-  
+
+  // 累計持有成本（design §3.1）：年持有成本(含維修) × 年數 + 累計出租所得稅。
+  // 出租所得稅 absent/off → totalRentalIncomeTax=0 → 退回 annualHoldingCosts × years（既有基準）。
+  const totalHoldingCosts = annualHoldingCosts * years + totalRentalIncomeTax;
+
   // 累計房貸支出（monthlyPayment 已於上方逐年淨租金計算時求得）
   const totalMortgagePayments = annualMortgagePayment * years;
   
@@ -611,16 +679,10 @@ export function calculateHoldAndRent(
   );
   const principalRepaid = remainingNow - remainingFuture;
   
-  // 未來售價：先解析「目前售價」basis（design §5.1 precedence：user > mcp > growth），
-  // 再以房價年增率成長到持有期末（§5.5：成長只套用一次、依情境套用）。
+  // 未來售價：以上方已解析的「今日售價」basis（currentPrice，§5.1 precedence：user > mcp >
+  // growth）為基準，以房價年增率成長到持有期末（§5.5：成長只套用一次、依情境套用）。
   //   - source 'user'/'mcp'：以解析出的當前售價為基準成長
-  //   - source 'growth'   ：退回 purchasePrice × 成長率（＝整合前行為）
-  const resolved = resolveExpectedSellingPrice(
-    scenario.userExpectedSellingPrice,
-    marketData,
-    property
-  );
-  const currentPrice = resolved.price !== null ? resolved.price : property.purchasePrice;
+  //   - source 'growth'   ：currentPrice 已退回 purchasePrice（＝整合前行為）
   // 成長後的「毛」未來售價（折價前）
   const grossFutureSellingPrice =
     currentPrice * Math.pow(1 + scenario.priceGrowthRate / 100, years);
@@ -695,7 +757,12 @@ export function calculateHoldAndRent(
       label: '累計持有成本',
       value: totalHoldingCosts,
       unit: '萬',
-      formula: `年持有成本 ${f(annualHoldingCosts)} × ${years} 年 = ${f(totalHoldingCosts)}`,
+      // FEAT-002：含維修（併入年持有成本）與累計出租所得稅。稅=0（absent/off）→ 退回
+      // 「年持有成本 X × Y 年 = Z」既有字串（維持既有 anti-drift 末尾數字 == f(Z)）。
+      formula:
+        totalRentalIncomeTax > 0
+          ? `年持有成本(含維修) ${f(annualHoldingCosts)} × ${years} 年 + 累計出租所得稅 ${f(totalRentalIncomeTax)} = ${f(totalHoldingCosts)}`
+          : `年持有成本 ${f(annualHoldingCosts)} × ${years} 年 = ${f(totalHoldingCosts)}`,
     },
     {
       id: 'hold.totalInterestPaid',
@@ -763,6 +830,35 @@ export function calculateHoldAndRent(
       formula: `((初始 ${f(initialInvestment)} + 總報酬 ${f(totalReturn)}) / 初始 ${f(initialInvestment)})^(1/${years}) − 1 = ${fp(annualizedReturn)}（以持有 ${years} 年計）`,
     },
   ];
+
+  // FEAT-002 貨幣化 KEEP 因子的 per-year 因子行（design §6）：engine-sourced、anti-drift
+  //（末尾數字 == f(value)）。僅在「開啟/有值」時 push → absent/off 時 DOM 不回歸（既有測試不變）。
+  // 維修行：維修 rate>0 時 push（維修費 = 今日現值 × 維修%/100，per-year 因子）。
+  if ((financial.annualMaintenanceRatePct ?? 0) > 0) {
+    lines.push({
+      id: 'keep.maintenance',
+      label: '維修／修繕費（年）',
+      value: annualMaintenance,
+      unit: '萬',
+      formula: `今日現值 ${f(currentPrice)} × 維修 ${financial.annualMaintenanceRatePct}% = ${f(annualMaintenance)}`,
+      note: '以今日現值為基數的固定年成本（維修%為使用者假設，可編輯）；已併入累計持有成本',
+    });
+  }
+  // 出租所得稅行：開啟且有值時 push（有效首年年租 × 邊際稅率 × 課稅比例，per-year 因子）。
+  if (financial.rentalIncomeTaxEnabled === true && firstYearRentalIncomeTax > 0) {
+    const ratePct = financial.rentalIncomeTaxRatePct ?? 0;
+    const ratio = financial.rentalIncomeTaxableRatio ?? 0;
+    const firstYearEffectiveRent = firstYearRentalIncomeTax / ((ratePct / 100) * ratio);
+    lines.push({
+      id: 'keep.rentalIncomeTax',
+      label: '出租所得稅（年）',
+      value: firstYearRentalIncomeTax,
+      unit: '萬',
+      formula: `有效年租 ${f(firstYearEffectiveRent)} × 邊際稅率 ${ratePct}% × 課稅比例 ${ratio} = ${f(firstYearRentalIncomeTax)}`,
+      note: '出租所得稅預設開啟，可關閉／改率；逐年以該年有效年租計、累計已併入持有成本',
+    });
+  }
+
   const breakdown: CardBreakdown = {
     lines,
     totalFormula:

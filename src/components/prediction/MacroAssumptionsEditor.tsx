@@ -19,6 +19,12 @@ interface MacroAssumptionsEditorProps {
   onAssumptionChange: (updates: Partial<MacroAssumptions>) => void;
   onScenarioChange: (scenario: PredefinedScenario) => void;
   onReset: () => void;
+  /**
+   * 成長率來源模式（決策 #8 / design §3.3）。CPI/通膨單一來源即下方「通膨率」slider：
+   * 'macro' → CPI 透過 β1·CPI/γ1·CPI 進入房價/租金年增率（what-if，非 inert）；
+   * 'manual' / undefined → 誠實標示「僅於 macro 成長模式生效」（不覆寫手填年增率）。
+   */
+  growthMode?: 'macro' | 'manual';
 }
 
 // Slider 範圍設定
@@ -35,6 +41,7 @@ export function MacroAssumptionsEditor({
   onAssumptionChange,
   onScenarioChange,
   onReset,
+  growthMode,
 }: MacroAssumptionsEditorProps) {
   const scenarios: Array<{ key: PredefinedScenario; label: string; color: string }> = [
     { key: 'optimistic', label: '樂觀', color: 'bg-green-100 text-green-700 border-green-300' },
@@ -74,7 +81,7 @@ export function MacroAssumptionsEditor({
 
       {/* 假設調整 Sliders */}
       <div className="space-y-4 pt-2">
-        {/* 通膨率 */}
+        {/* 通膨率（CPI 單一來源；決策 #8 / design §3.3） */}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-sm font-medium text-gray-700">
@@ -84,6 +91,12 @@ export function MacroAssumptionsEditor({
               {assumptions.cpiGrowthRate.toFixed(1)}%
             </span>
           </div>
+          {/* 決策 #8 point 4：manual 成長模式下 CPI 不覆寫手填年增率，誠實標示「僅於 macro 生效」。 */}
+          <p className="text-[11px] text-amber-600 mb-1" data-testid="cpi-growth-mode-note">
+            {growthMode === 'macro'
+              ? 'what-if：目前透過 CPI → 房價/租金年增率進入試算（macro 成長模式）'
+              : '此 CPI 僅於「用總體情境假設模型」成長模式生效；目前為手動成長模式，不覆寫你手填的房價/租金年增率'}
+          </p>
           <input
             type="range"
             min={ASSUMPTION_BOUNDS.cpiGrowthRate.min}

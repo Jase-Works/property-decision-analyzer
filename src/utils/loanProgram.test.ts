@@ -54,7 +54,7 @@ const baseScenario: ScenarioData = {
   holdingPeriodYears: 5,
   priceGrowthRate: -2,
   rentGrowthRate: 0,
-  inflationRate: 2,
+  // FEAT-002（決策 #8）：inflationRate 欄位已從 ScenarioData 移除。
   alternativeInvestmentReturn: 5,
 }
 

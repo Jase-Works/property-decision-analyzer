@@ -176,7 +176,9 @@ export function FinancialForm({
       const field = key as keyof FinancialData;
       // 如果欄位是 0 或未設定，自動填入預設值
       if (value !== undefined && (!data[field] || data[field] === 0)) {
-        (newData as Record<string, number>)[field] = value as number;
+        // getSmartDefaults 僅回傳數值欄位（不含 FEAT-002 的 boolean rentalIncomeTaxEnabled），
+        // 故透過 unknown 轉成 numeric view 安全賦值（TS2352：FinancialData 已含 boolean 欄位）。
+        (newData as unknown as Record<string, number>)[field] = value as number;
         hasChanges = true;
       }
     });

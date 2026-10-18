@@ -20,6 +20,7 @@ import {
   generateYearlyProjections,
   sellNowTrajectory,
   calculateAnalysis,
+  calculateAnnualHoldingCosts,
   sellEndWealth,
   holdEndWealth,
   decideRecommendation,
@@ -98,7 +99,7 @@ export const canonicalScenario: ScenarioData = {
   holdingPeriodYears: 5,
   priceGrowthRate: 3, // %
   rentGrowthRate: 2, // %
-  inflationRate: 2, // %（本情境未直接使用）
+  // FEAT-002（決策 #8）：inflationRate 欄位已從 ScenarioData 移除（CPI 單一來源＝macro.cpiGrowthRate）。
   alternativeInvestmentReturn: 3, // %
 }
 
@@ -690,6 +691,7 @@ function liquidity5pct(): LiquidityResolved {
     cityDistrictN: 12,
     transactionYear: 114,
     applied: true,
+    noSignal: false, // FEAT-002：非 uniform、score 有值 → 有信號（折價算術不受影響）
   }
 }
 
@@ -725,6 +727,7 @@ describe('LIQUIDITY #regression — 折價 OFF / zeroed 完全重現整合前基
       cityDistrictN: 12,
       transactionYear: 114,
       applied: false,
+      noSignal: false, // FEAT-002：score=1 來自真·最高百分位（非 uniform）→ 有信號
     }
     const scenario = { ...oracleScenario, liquidity: noDiscount }
     const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
@@ -1247,6 +1250,7 @@ describe('P4 — formula string == engine value (Oracle D)', () => {
     cityDistrictN: 12,
     transactionYear: 114,
     applied: true,
+    noSignal: false, // FEAT-002：score 有值、非 uniform → 有信號
   }
   // purchaseDate ≈ 5 年前（固定負偏移）→ holdingYears > 0，年化有限（示範 finite 路徑）。
   const FIVE_YEARS_AGO = new Date(Date.now() - 5 * 365 * 24 * 60 * 60 * 1000)
@@ -1524,13 +1528,14 @@ const design2Liquidity: LiquidityResolved = {
   cityDistrictN: 12,
   transactionYear: 114,
   applied: true,
+  noSignal: false, // FEAT-002：score 有值、非 uniform → 有信號
 }
 
 const design2Scenario: ScenarioData = {
   holdingPeriodYears: 5,
   priceGrowthRate: -2,
   rentGrowthRate: 0,
-  inflationRate: 2,
+  // FEAT-002（決策 #8）：inflationRate 欄位已移除。
   alternativeInvestmentReturn: 5,
   liquidity: design2Liquidity,
 }
@@ -2087,5 +2092,202 @@ describe('RESALE/DEFAULT — strict to-the-cent regression（design §14 / NFR-1
     // 期末財富到 6 dp 相等（同一前向複利路徑；浮點複算噪音 < 1e-6）。
     expect(resExplicit.sellEndWealth.endWealth).toBeCloseTo(resDefault.sellEndWealth.endWealth, 6)
     expect(resExplicit.holdEndWealth.endWealth).toBeCloseTo(resDefault.holdEndWealth.endWealth, 6)
+  })
+})
+
+// ===========================================
+// FEAT-002 — 貨幣化 KEEP 因子：維修費 + 出租所得稅（design §3.1 / FR-F4 / FR-F8）
+// ===========================================
+//
+// 引擎 absent 慣例（與 FEAT-001 elapsedYearsOverride 一致）：FinancialData 的新欄位
+// annualMaintenanceRatePct / rentalIncomeTaxEnabled 未提供 → 引擎視為中性
+// （維修 0%、稅關閉）；「預設 1%/預設開啟」為 UI 預帶語意（App 初始 state），
+// 不在引擎 absent 行為裡，故既有 oracle（未設此欄位）逐字不變。
+
+describe('FEAT-002 — 維修費（calculateAnnualHoldingCosts，design §3.1 / FR-F4）', () => {
+  it('AC1 現值 1300 × 維修 1% == 13.0 萬/年（toBeCloseTo）', () => {
+    const fin: FinancialData = { ...canonicalFinancial, annualMaintenanceRatePct: 1 }
+    // 第二參數 currentValue = 今日現值（萬元）。
+    expect(calculateAnnualHoldingCosts(fin, 1300)).toBeCloseTo(
+      // base（canonicalFinancial：管理費 3500 元/月 = 4.2 萬/年，其餘 0）+ 維修 13.0
+      4.2 + 13.0,
+      6,
+    )
+  })
+
+  it('AC1 維修%↑ → calculateAnnualHoldingCosts 單調上升（13.0 → 26.0）', () => {
+    const base = calculateAnnualHoldingCosts(
+      { ...canonicalFinancial, annualMaintenanceRatePct: 1 },
+      1300,
+    )
+    const higher = calculateAnnualHoldingCosts(
+      { ...canonicalFinancial, annualMaintenanceRatePct: 2 },
+      1300,
+    )
+    expect(higher).toBeGreaterThan(base)
+    expect(higher - base).toBeCloseTo(13.0, 6) // 每 +1% → +13.0（現值 1300）
+  })
+
+  it('absent annualMaintenanceRatePct → 維修 0（中性；既有行為）', () => {
+    // 未提供欄位（既有 oracle 路徑）→ 僅 base 4.2，與 currentValue 無關。
+    expect(calculateAnnualHoldingCosts(canonicalFinancial, 1300)).toBeCloseTo(4.2, 6)
+    expect(calculateAnnualHoldingCosts(canonicalFinancial)).toBeCloseTo(4.2, 6)
+  })
+
+  it('AC1 維修%↑ → KEEP annualHoldingCosts↑ 且 holdEndWealth↓（整機連動）', () => {
+    // canonical marketData=null → 今日現值 basis = purchasePrice = 1000。
+    const scen0 = { ...canonicalScenario, annualMaintenanceRatePct: undefined } as ScenarioData
+    void scen0
+    const finNoMaint: FinancialData = { ...canonicalFinancial }
+    const finMaint1: FinancialData = { ...canonicalFinancial, annualMaintenanceRatePct: 1 }
+    const holdNo = calculateHoldAndRent(canonicalProperty, finNoMaint, canonicalScenario, null)
+    const holdMaint = calculateHoldAndRent(canonicalProperty, finMaint1, canonicalScenario, null)
+    // 維修 1% × 現值 1000 = 10 萬/年 → 5 年 50 萬，全進 totalHoldingCosts。
+    expect(holdMaint.totalHoldingCosts - holdNo.totalHoldingCosts).toBeCloseTo(50.0, 4)
+    const ewNo = holdEndWealth(holdNo, 'nominal', canonicalScenario.alternativeInvestmentReturn, 5)
+    const ewMaint = holdEndWealth(holdMaint, 'nominal', canonicalScenario.alternativeInvestmentReturn, 5)
+    expect(ewMaint.endWealth).toBeLessThan(ewNo.endWealth)
+  })
+
+  it('AC anti-drift：維修行 keep.maintenance 存在、末尾數字 == f(value)（維修開啟時）', () => {
+    const fin: FinancialData = { ...canonicalFinancial, annualMaintenanceRatePct: 1 }
+    const hold = calculateHoldAndRent(canonicalProperty, fin, canonicalScenario, null)
+    const line = hold.breakdown.lines.find((l) => l.id === 'keep.maintenance')
+    expect(line).toBeDefined()
+    expect(line!.unit).toBe('萬')
+    // 現值 1000 × 1% = 10.0 萬/年（per-year 因子行）
+    expect(line!.value).toBeCloseTo(10.0, 6)
+    const matches = line!.formula.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/g)!
+    expect(parseFloat(matches[matches.length - 1])).toBeCloseTo(
+      parseFloat(line!.value.toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).replace(/,/g, '')),
+      6,
+    )
+  })
+
+  it('維修 absent → keep.maintenance 行不存在（既有 DOM 不回歸）', () => {
+    const hold = calculateHoldAndRent(canonicalProperty, canonicalFinancial, canonicalScenario, null)
+    expect(hold.breakdown.lines.find((l) => l.id === 'keep.maintenance')).toBeUndefined()
+  })
+})
+
+describe('FEAT-002 — 出租所得稅（design §3.1 / FR-F8）', () => {
+  // 有效首年年租（canonical：月租 30000、空置 5%）= 30000×12×0.95/1e4 = 34.2 萬。
+  const EFFECTIVE_FIRST_YEAR_RENT = 34.2
+
+  it('AC2 enabled → KEEP totalReturn↓（相對未開啟）', () => {
+    const finOff: FinancialData = { ...canonicalFinancial }
+    const finOn: FinancialData = {
+      ...canonicalFinancial,
+      rentalIncomeTaxEnabled: true,
+      rentalIncomeTaxRatePct: 5,
+      rentalIncomeTaxableRatio: 1,
+    }
+    const holdOff = calculateHoldAndRent(canonicalProperty, finOff, canonicalScenario, null)
+    const holdOn = calculateHoldAndRent(canonicalProperty, finOn, canonicalScenario, null)
+    expect(holdOn.totalReturn).toBeLessThan(holdOff.totalReturn)
+  })
+
+  it('AC2 首年出租所得稅 ≈ 34.2 × 5% × 1 = 1.71 萬（keep.rentalIncomeTax per-year 行）', () => {
+    const finOn: FinancialData = {
+      ...canonicalFinancial,
+      rentalIncomeTaxEnabled: true,
+      rentalIncomeTaxRatePct: 5,
+      rentalIncomeTaxableRatio: 1,
+    }
+    const hold = calculateHoldAndRent(canonicalProperty, finOn, canonicalScenario, null)
+    const line = hold.breakdown.lines.find((l) => l.id === 'keep.rentalIncomeTax')
+    expect(line).toBeDefined()
+    expect(line!.unit).toBe('萬')
+    expect(line!.value).toBeCloseTo(EFFECTIVE_FIRST_YEAR_RENT * 0.05 * 1, 4) // 1.71
+    // anti-drift：formula 末尾數字 == f(value)
+    const matches = line!.formula.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/g)!
+    expect(parseFloat(matches[matches.length - 1])).toBeCloseTo(
+      parseFloat(line!.value.toLocaleString('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).replace(/,/g, '')),
+      6,
+    )
+  })
+
+  it('AC2 disabled → keep.rentalIncomeTax 行不存在、KEEP 回到稅前值（到分相等）', () => {
+    const finOff: FinancialData = { ...canonicalFinancial, rentalIncomeTaxEnabled: false }
+    const finAbsent: FinancialData = { ...canonicalFinancial }
+    const holdOff = calculateHoldAndRent(canonicalProperty, finOff, canonicalScenario, null)
+    const holdAbsent = calculateHoldAndRent(canonicalProperty, finAbsent, canonicalScenario, null)
+    expect(holdOff.breakdown.lines.find((l) => l.id === 'keep.rentalIncomeTax')).toBeUndefined()
+    // disabled 與 absent 皆無稅 → totalReturn 與既有稅前基準（255.93）一致。
+    expect(holdOff.totalReturn).toBeCloseTo(holdAbsent.totalReturn, 6)
+    expect(holdOff.totalReturn).toBeCloseTo(255.93, 1)
+  })
+
+  it('出租所得稅 reconcile：enabled 時 totalHoldingCosts 含稅、headline 恆等式仍成立', () => {
+    const finOn: FinancialData = {
+      ...canonicalFinancial,
+      rentalIncomeTaxEnabled: true,
+      rentalIncomeTaxRatePct: 5,
+      rentalIncomeTaxableRatio: 1,
+    }
+    const r = calculateHoldAndRent(canonicalProperty, finOn, canonicalScenario, null)
+    const initialInvestment = canonicalProperty.purchasePrice - canonicalFinancial.loanAmount
+    const reconstructed =
+      r.totalRentalIncome -
+      r.totalHoldingCosts -
+      r.totalInterestPaid +
+      (r.futureSellingPrice - r.futureTransactionCosts - r.remainingLoan - r.futureCapitalGainsTax) -
+      initialInvestment
+    expect(reconstructed).toBeCloseTo(r.totalReturn, 6)
+  })
+})
+
+// ===========================================
+// FEAT-002 — 通膨（CPI）真正接線（決策 #8；design §3.3 / §5）
+// ===========================================
+//
+// 單一 CPI 來源 = macro.cpiGrowthRate（ScenarioData.inflationRate 已移除）。
+// (b) macro 模式：改 cpiGrowthRate → resolveGrowthRates 推得的房價/租金年增率嚴格變動，
+//     進而 SELL/KEEP 期末財富嚴格變動（非 inert）。
+// (c) manual 模式：改 cpiGrowthRate → 手填 price/rent 年增率不變（誠實不生效）。
+
+describe('FEAT-002 — 通膨 CPI 接線（決策 #8）', () => {
+  const baseMacro = getScenarioAssumptions('baseline') // cpi 2.0
+  const higherCpi = { ...baseMacro, cpiGrowthRate: 5.0 }
+
+  it('(b) macro：cpiGrowthRate↑ → resolveGrowthRates 推得房價/租金年增率嚴格上升', () => {
+    const gLow = resolveGrowthRates('macro', { priceGrowthRate: 0, rentGrowthRate: 0 }, baseMacro)
+    const gHigh = resolveGrowthRates('macro', { priceGrowthRate: 0, rentGrowthRate: 0 }, higherCpi)
+    expect(gHigh.priceGrowthRate).toBeGreaterThan(gLow.priceGrowthRate)
+    expect(gHigh.rentGrowthRate).toBeGreaterThan(gLow.rentGrowthRate)
+  })
+
+  it('(b) macro：cpiGrowthRate↑ → SELL/KEEP 期末財富嚴格變動（透過成長率）', () => {
+    const mk = (macro: typeof baseMacro) => {
+      const g = resolveGrowthRates('macro', { priceGrowthRate: 0, rentGrowthRate: 0 }, macro)
+      const scenario: ScenarioData = {
+        ...oracleScenario,
+        priceGrowthRate: g.priceGrowthRate,
+        rentGrowthRate: g.rentGrowthRate,
+      }
+      const sellNow = calculateSellNow(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+      const hold = calculateHoldAndRent(canonicalProperty, oracleFinancial, scenario, canonicalMarketData)
+      const sellEW = sellEndWealth(sellNow, scenario.alternativeInvestmentReturn, scenario.holdingPeriodYears)
+      const holdEW = holdEndWealth(hold, 'nominal', scenario.alternativeInvestmentReturn, scenario.holdingPeriodYears)
+      return { sellEW: sellEW.endWealth, holdEW: holdEW.endWealth }
+    }
+    const low = mk(baseMacro)
+    const high = mk(higherCpi)
+    // KEEP 未來售價/租金隨 CPI→成長率↑ → holdEW 嚴格變大。
+    expect(high.holdEW).toBeGreaterThan(low.holdEW)
+    // SELL 今日售價不含成長（§5.1），但 CPI 僅透過成長率影響 KEEP；SELL endWealth
+    // 在本情境（marketData null、售價 basis = purchasePrice）不隨 CPI 變 → 嚴格相等。
+    // 這恰好誠實呈現「通膨只透過成長率進入 KEEP 未來價值」的連通邊界。
+    expect(high.sellEW).toBeCloseTo(low.sellEW, 6)
+  })
+
+  it('(c) manual：cpiGrowthRate↑ → 手填 price/rent 年增率不變（誠實不生效）', () => {
+    const manual = { priceGrowthRate: 3, rentGrowthRate: 2 }
+    const gLow = resolveGrowthRates('manual', manual, baseMacro)
+    const gHigh = resolveGrowthRates('manual', manual, higherCpi)
+    expect(gHigh.priceGrowthRate).toBe(gLow.priceGrowthRate)
+    expect(gHigh.rentGrowthRate).toBe(gLow.rentGrowthRate)
+    expect(gHigh.priceGrowthRate).toBe(3)
+    expect(gHigh.rentGrowthRate).toBe(2)
   })
 })

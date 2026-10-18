@@ -172,7 +172,7 @@ export function resolveLiquidity(
   const normalizedCity = city.replace('臺', '台')
   const cityData = cache.cities?.[normalizedCity]
 
-  // 城市不在快取 → 無信號
+  // 城市不在快取 → 無信號（決策 #4 / F-1：noSignal true）
   if (!cityData) {
     return {
       score: null,
@@ -182,6 +182,7 @@ export function resolveLiquidity(
       cityDistrictN: 0,
       transactionYear,
       applied: false,
+      noSignal: true,
     }
   }
 
@@ -196,6 +197,11 @@ export function resolveLiquidity(
   const { discountPct, discountFactor } = discountPctFromScore(score, settings)
   const applied = settings.enabled && score !== null && discountPct > 0
 
+  // no-signal 旗標（決策 #4 / F-1）：在 counts 仍在 scope 處計算（唯一能判 max===min 之處）。
+  // true ⟺ score===null || cityDistrictN<=1 || uniform(max===min)。折價端不受影響（仍 FToNP）。
+  const uniform = cityDistrictN >= 1 && Math.max(...counts) === Math.min(...counts)
+  const noSignal = score === null || cityDistrictN <= 1 || uniform
+
   return {
     score,
     discountPct,
@@ -204,6 +210,7 @@ export function resolveLiquidity(
     cityDistrictN,
     transactionYear,
     applied,
+    noSignal,
   }
 }
 
@@ -303,8 +310,8 @@ export async function resolveLiquidityByType(
     rocYear: number,
   ) => Promise<Record<string, number> | null>,
 ): Promise<LiquidityResolved> {
-  // 無信號時的基底結果（整合前行為；fail toward no penalty）
-  const noSignal = (): LiquidityResolved => ({
+  // 無信號時的基底結果（整合前行為；fail toward no penalty）。noSignal true（F-1 基底）。
+  const noSignalResult = (): LiquidityResolved => ({
     score: null,
     discountPct: 0,
     discountFactor: 1,
@@ -312,6 +319,7 @@ export async function resolveLiquidityByType(
     cityDistrictN: 0,
     transactionYear: rocYear,
     applied: false,
+    noSignal: true,
   })
 
   /** 由 counts map 組裝 LiquidityResolved（折價算術不變）。 */
@@ -324,14 +332,19 @@ export async function resolveLiquidityByType(
     const score = computeLiquidityScore(selectedCount, values)
     const { discountPct, discountFactor } = discountPctFromScore(score, settings)
     const applied = settings.enabled && score !== null && discountPct > 0
+    // no-signal 旗標（F-1）：values 即 counts，於此處計 uniform（唯一 in-scope 判據）。
+    const cityDistrictN = values.length
+    const uniform = cityDistrictN >= 1 && Math.max(...values) === Math.min(...values)
+    const noSignal = score === null || cityDistrictN <= 1 || uniform
     const resolved: LiquidityResolved = {
       score,
       discountPct,
       discountFactor,
       transactionCount: selectedCount,
-      cityDistrictN: values.length,
+      cityDistrictN,
       transactionYear: rocYear,
       applied,
+      noSignal,
       countsBasis: basis,
     }
     if (basis === 'cityWide') resolved.basisLabel = LIQUIDITY_BY_TYPE_FALLBACK_LABEL
@@ -352,9 +365,9 @@ export async function resolveLiquidityByType(
     }
 
     // 3. 皆不可得 → 無信號
-    return noSignal()
+    return noSignalResult()
   } catch {
     // 防禦：任何例外一律無信號，不丟錯、不 block UI
-    return noSignal()
+    return noSignalResult()
   }
 }

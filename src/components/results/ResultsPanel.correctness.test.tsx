@@ -56,7 +56,7 @@ const baseScenario: ScenarioData = {
   holdingPeriodYears: 5,
   priceGrowthRate: 3,
   rentGrowthRate: 2,
-  inflationRate: 2,
+  // FEAT-002（決策 #8）：inflationRate 欄位已移除。
   alternativeInvestmentReturn: 5,
 }
 
@@ -428,6 +428,7 @@ const msg8Liquidity: LiquidityResolved = {
   cityDistrictN: 12,
   transactionYear: 114,
   applied: true,
+  noSignal: false, // FEAT-002：score 有值、非 uniform → 有信號
 }
 const msg8HouseType = HOUSE_TYPE_PROFILES['住家用']
 const msg8ResolvedLoan = resolveLoan(msg8Property.purchasePrice, '新青安', undefined, msg8HouseType)
@@ -435,7 +436,7 @@ const msg8Scenario: ScenarioData = {
   holdingPeriodYears: 5,
   priceGrowthRate: -2,
   rentGrowthRate: 0,
-  inflationRate: 2,
+  // FEAT-002（決策 #8）：inflationRate 欄位已移除。
   alternativeInvestmentReturn: 5,
   liquidity: msg8Liquidity,
   idleCashConvention: 'nominal',
@@ -621,6 +622,7 @@ describe('鑑價基準（Part A）+ 自備款/雜費（Part B）— design §12.
       cityDistrictN: 12,
       transactionYear: 113,
       applied: true,
+      noSignal: false, // FEAT-002：score 有值、非 uniform → 有信號
       countsBasis: 'byType',
       basisLabel: '以住家用件數估算',
     }

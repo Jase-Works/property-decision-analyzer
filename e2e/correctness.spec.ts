@@ -316,23 +316,23 @@ test.describe('Correctness E2E — DOM 一致性（design addendum §5.2 C2/C3/C
     expect(hold1).not.toBeCloseTo(hold0, 1);
   });
 
-  test('C3 inflationRate（inert）：改變 → 兩卡皆不變 AND 誠實標籤可見', async ({ page }) => {
+  // FEAT-002（決策 #8）行為變更，已更新本測試（原為「inert inflationRate 欄位 + 僅供參考標籤」）：
+  //   ScenarioForm 的獨立「通膨率」欄位 + 「此欄目前僅供參考」標籤已移除；CPI/通膨單一來源統一為
+  //   PredictionPanel 內 MacroAssumptionsEditor 的「通膨率 (年均)」slider。manual 成長模式下該 CPI
+  //   不覆寫手填年增率（誠實不生效）。因此本測試改為「誠實移除 + 不再並存第二個 CPI 欄位」的斷言。
+  test('C3 通膨率（決策 #8）：ScenarioForm 不再有獨立通膨率欄位，舊「僅供參考」標籤已移除', async ({ page }) => {
     await fillBaseline(page);
     await calculate(page);
-    const sell0 = money((await page.getByTestId('sellnow-total').textContent())!);
-    const hold0 = money((await page.getByTestId('hold-total').textContent())!);
 
-    // 誠實標籤可見（design §3.7 / 連通矩陣 #13）。
+    // 舊 inert 標籤已移除（不得再存在）。
     await expect(
       page.getByText('此欄目前僅供參考，未直接進入試算', { exact: false }),
-    ).toBeVisible();
+    ).toHaveCount(0);
 
-    await setByLabel(page, '通膨率', '6');
-    await calculate(page);
-    const sell1 = money((await page.getByTestId('sellnow-total').textContent())!);
-    const hold1 = money((await page.getByTestId('hold-total').textContent())!);
-    expect(sell1).toBeCloseTo(sell0, 1);
-    expect(hold1).toBeCloseTo(hold0, 1);
+    // ScenarioForm（情境假設卡）內不再有獨立「通膨率」label（CPI 已統一到 macro slider）。
+    // 情境假設卡以標題「情境假設」定位，其內不應出現「通膨率」label。
+    const scenarioCard = page.locator('div', { has: page.getByRole('heading', { name: '情境假設' }) }).first();
+    await expect(scenarioCard.locator('label', { hasText: '通膨率' })).toHaveCount(0);
   });
 
   // -------------------------------------------------------------
