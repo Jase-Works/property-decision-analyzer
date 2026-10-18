@@ -25,13 +25,14 @@ import type {
   LoanProgram,
   LoanOverrides,
   LoanInputMode,
-  DownPaymentResolved,
+  HouseStatus,
+  PresaleFunding,
   IdleCashConvention,
 } from './types';
 import type { MacroAssumptions } from './types/prediction';
 import { calculateAnalysis } from './utils/calculator';
 import { HOUSE_TYPE_PROFILES } from './utils/houseType';
-import { LOAN_PROGRAM_PROFILES, resolveLoan, resolveDownPaymentLoan } from './utils/loanProgram';
+import { LOAN_PROGRAM_PROFILES, resolveLoan, resolvePresaleFunding } from './utils/loanProgram';
 import { resolveGrowthRates, getScenarioAssumptions } from './utils/predictor';
 import { LIQUIDITY_DISCOUNT, resolveLiquidity, resolveExpectedSellingPrice } from './utils/liquidity';
 import marketDataCache from './data/market-data-cache.json';
@@ -97,9 +98,12 @@ function App() {
   const [houseType, setHouseType] = useState<HouseUseType>('住家用');
   const [loanProgram, setLoanProgram] = useState<LoanProgram>('一般貸款');
   const [loanOverrides, setLoanOverrides] = useState<LoanOverrides>({});
-  // 貸款輸入模式（design §3）：'program'（DEFAULT）/ 'manual' / 'downPayment'（頭期款，NEW）。
+  // 貸款輸入模式（design §3）：'program'（DEFAULT）/ 'manual'。
   const [loanInputMode, setLoanInputMode] = useState<LoanInputMode>('program');
-  // 頭期款模式（design §5）：使用者打算先付的現金（萬元）；預設 0 = 0-down → 借銀行上限。
+  // 房屋狀態（design §3）：'resale'（成屋，DEFAULT）/ 'presale'（預售屋，NEW）。
+  // 成屋 = 買價 × LTV；預售屋 = (買價 − 頭期款) × LTV。僅 program 模式有意義。
+  const [houseStatus, setHouseStatus] = useState<HouseStatus>('resale');
+  // 頭期款（design §4）：預售屋先付的現金（萬元）；預設 0（0-down → 退化成成屋等效）。僅預售屋讀取。
   const [downPaymentWan, setDownPaymentWan] = useState<number>(0);
   // Part A（design §5.4）：鑑價比例（%，USER ASSUMPTION）；預設 100 = 鑑價=成交價，完全重現現況。
   const [appraisalRatioPct, setAppraisalRatioPct] = useState<number>(100);
@@ -252,37 +256,42 @@ function App() {
     // Part A（design §5.4）：鑑價比例併入 overrides，使 resolveLoan 的 loanBase =
     // min(鑑價, 成交價) × LTV，連動 loanAmount → 頭期款 → 兩路徑期末財富。
     const effectiveOverrides: LoanOverrides = { ...loanOverrides, appraisalRatioPct };
+
+    // 房屋狀態（design §3/§4.1）選擇貸款母數基準，再以該基準呼叫 resolveLoan（§2：單一天花板
+    // 來源，鑑價 floor/LTV/額度上限/混合/回退皆套用於母數基準）：
+    //   成屋（resale，DEFAULT）：basis = 買價      → bankLoan = 買價 × LTV（＝今日 program 行為）。
+    //   預售屋（presale）       ：basis = 買價 − 頭期款 → bankLoan = (買價 − 頭期款) × LTV。
+    const dpGuard = Number.isFinite(downPaymentWan) ? Math.max(0, downPaymentWan) : 0;
+    const isPresale = loanInputMode === 'program' && houseStatus === 'presale';
+    const loanBasisPrice = isPresale
+      ? Math.max(0, propertyData.purchasePrice - dpGuard) // 貸款母數
+      : propertyData.purchasePrice; // 成屋 / manual
     const resolvedLoan = resolveLoan(
-      propertyData.purchasePrice,
+      loanBasisPrice,
       loanProgram,
       effectiveOverrides,
       houseTypeProfile,
     );
 
-    // 貸款輸入模式（design §3；Q6「兩個都做成可切換」擴為三模式）：
-    //   'program'    ：以方案推得的 loanAmount + 加權利率驅動引擎（LTV/利率/額度上限真正連動）。
-    //   'downPayment'：loan = min(買價 − 頭期款, bankMax)，bankMax = resolvedLoan.loanAmount
-    //                  （§2 重用天花板，不重算）；利率一律用 resolvedLoan.blendedRate（§4.3）。
-    //   'manual'     ：沿用使用者在 FinancialForm 直接輸入的 loanAmount / 利率（方案行仍顯示供對照）。
+    // 貸款輸入模式（design §3；§7.2）：
+    //   'program'（成屋/預售屋）：以 basis-解析的 loanAmount + 加權利率驅動引擎；
+    //                            預售屋另算 presaleFunding（自備款/總現金拆解，純減法 §4.1）。
+    //   'manual'：沿用使用者在 FinancialForm 直接輸入的 loanAmount / 利率（方案行仍顯示供對照）。
     let financialForEngine: FinancialData;
-    let downPaymentResolved: DownPaymentResolved | undefined;
+    let presaleFunding: PresaleFunding | undefined;
     if (loanInputMode === 'program') {
       financialForEngine = {
         ...financialData,
         loanAmount: resolvedLoan.loanAmount,
         loanInterestRate: resolvedLoan.blendedRate,
       };
-    } else if (loanInputMode === 'downPayment') {
-      downPaymentResolved = resolveDownPaymentLoan(
-        propertyData.purchasePrice,
-        downPaymentWan,
-        resolvedLoan.loanAmount,
-      );
-      financialForEngine = {
-        ...financialData,
-        loanAmount: downPaymentResolved.loanAmount,
-        loanInterestRate: resolvedLoan.blendedRate, // §4.3：capped/未capped 皆用 blendedRate
-      };
+      if (isPresale) {
+        presaleFunding = resolvePresaleFunding(
+          propertyData.purchasePrice,
+          downPaymentWan,
+          resolvedLoan.loanAmount, // = resolveLoan(買價−頭期款,…).loanAmount（§4.1）
+        );
+      }
     } else {
       financialForEngine = financialData;
     }
@@ -304,8 +313,10 @@ function App() {
       resolvedLoan,
       // 以 effectiveOverrides（含鑑價比例）作為 breakdown 的 LTV/利率/cap 顯示來源，與實際一致。
       loanOverrides: effectiveOverrides,
-      // 頭期款模式解析（§7.3）：僅 downPayment 模式為物件、否則 undefined → 其他模式 DOM 不回歸。
-      downPaymentResolved,
+      // 預售屋資金結構（§7.2/§7.3）：僅預售屋為物件、否則 undefined → 成屋/manual DOM 不回歸。
+      presaleFunding,
+      // 貸款母數基準（§7.3）：供 calculator 的鑑價基準行在預售屋以母數內插（成屋 = 買價，不回歸）。
+      loanBasisPrice,
     };
 
     const analysisResult = calculateAnalysis(
@@ -315,7 +326,7 @@ function App() {
       marketData
     );
     setResult(analysisResult);
-  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, downPaymentWan, idleCashConvention, appraisalRatioPct]);
+  }, [propertyData, financialData, scenarioData, marketData, effectiveLiquidity, userExpectedSellingPrice, growthMode, macroAssumptions, houseType, loanProgram, loanOverrides, loanInputMode, houseStatus, downPaymentWan, idleCashConvention, appraisalRatioPct]);
 
   // 取得市場資料
   const handleRefreshMarketData = useCallback(async () => {
@@ -407,6 +418,8 @@ function App() {
               onLoanOverridesChange={setLoanOverrides}
               loanInputMode={loanInputMode}
               onLoanInputModeChange={setLoanInputMode}
+              houseStatus={houseStatus}
+              onHouseStatusChange={setHouseStatus}
               downPaymentWan={downPaymentWan}
               onDownPaymentChange={setDownPaymentWan}
               appraisalRatioPct={appraisalRatioPct}

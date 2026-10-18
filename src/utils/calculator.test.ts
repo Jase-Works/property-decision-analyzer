@@ -34,7 +34,7 @@ import type {
   ScenarioData,
   MarketData,
   LiquidityResolved,
-  DownPaymentResolved,
+  PresaleFunding,
 } from '../types'
 
 // ===========================================
@@ -1846,57 +1846,134 @@ describe('FEAT-004 — 期末財富/房屋類型/貸款方案 FormulaLines（des
 })
 
 // ===========================================
-// DOWN-PAYMENT CAP line（design §7.3）：capped 時 push financial.downPaymentCap；否則 ABSENT。
+// PRESALE FUNDING line（design §7.3）：預售屋 → push financial.presaleFunding；否則 ABSENT。
 // ===========================================
-describe('DOWN-PAYMENT — financial.downPaymentCap breakdown line（design §7.3 anti-drift）', () => {
-  const capped: DownPaymentResolved = {
-    loanAmount: 924.7,
-    downPayment: 396.3,
-    bankMax: 924.7,
-    wantLoan: 1121,
-    capped: true,
-    minDownPayment: 396.3,
+// 註：此 block 取代舊的 DOWN-PAYMENT CAP 測試（舊模型 loan=min(買價−頭期款, 買價×LTV) 已廢止；
+//     見 summary「被取代的測試」）。Oracle A：買價 1321、頭期款 321、母數 1000、銀行貸款 700、
+//     自備款 300、總現金 621（= initialInvestment = 買價 − 700）。
+describe('PRESALE — financial.presaleFunding breakdown line（design §7.3 anti-drift）', () => {
+  // Oracle A 的資金結構（呼叫端由 resolveLoan(買價−頭期款,…) 推得 bankLoan=700）。
+  const presaleA: PresaleFunding = {
+    loanBasis: 1000,
+    bankLoan: 700,
+    downPayment: 321,
+    selfPayRemainder: 300,
+    totalCashNow: 621,
   }
 
-  function analyzeWithDp(dp: DownPaymentResolved | undefined) {
+  function analyzeWithPresale(pf: PresaleFunding | undefined) {
     const financial: FinancialData = {
       ...design2Financial,
-      loanAmount: dp ? dp.loanAmount : design2Financial.loanAmount,
+      // 預售屋：餵引擎的 loanAmount = bankLoan（母數 × 成數）。
+      loanAmount: pf ? pf.bankLoan : design2Financial.loanAmount,
     }
     const scenario: ScenarioData = {
       ...design2Scenario,
-      downPaymentResolved: dp,
+      presaleFunding: pf,
+      loanBasisPrice: pf ? pf.loanBasis : undefined,
     }
     return calculateAnalysis(design2Property, financial, scenario, null)
   }
 
-  it('capped=true → financial.downPaymentCap 行存在，value == minDownPayment、末尾數字 == f(value)', () => {
-    const res = analyzeWithDp(capped)
-    const line = res.sellNow.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap')
+  it('預售屋 → financial.presaleFunding 行存在，value == totalCashNow、末尾數字 == f(value)', () => {
+    const res = analyzeWithPresale(presaleA)
+    const line = res.sellNow.breakdown.lines.find((l) => l.id === 'financial.presaleFunding')
     expect(line).toBeDefined()
-    expect(line!.value).toBe(396.3)
+    expect(line!.value).toBe(621)
     expect(line!.unit).toBe('萬')
-    // anti-drift：formula 末尾數字 == f(value)（= f(minDownPayment)）。
+    // anti-drift：formula 末尾數字 == f(value)（= f(totalCashNow)）。
     expect(lastNumF004(line!.formula)).toBeCloseTo(f1F004(line!.value), 6)
-    expect(line!.formula).toContain(`= ${formatMoneyBreakdown(396.3)}`)
+    expect(line!.formula).toContain(`= ${formatMoneyBreakdown(621)}`)
+    // 恆等：totalCashNow == initialInvestment == 買價 − bankLoan == 1321 − 700。
+    expect(res.sellNow.initialInvestment).toBeCloseTo(621, 6)
     // 兩卡皆附相同 meta 行。
     expect(
-      res.holdAndRent.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap'),
+      res.holdAndRent.breakdown.lines.find((l) => l.id === 'financial.presaleFunding'),
     ).toBeDefined()
   })
 
-  it('capped=false → financial.downPaymentCap 行 ABSENT（預設保留）', () => {
-    const notCapped: DownPaymentResolved = { ...capped, capped: false }
-    const res = analyzeWithDp(notCapped)
+  it('presaleFunding=undefined（成屋/manual 模式）→ 行 ABSENT（DOM 不回歸）', () => {
+    const res = analyzeWithPresale(undefined)
     expect(
-      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap'),
+      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.presaleFunding'),
+    ).toBeUndefined()
+  })
+})
+
+// ===========================================
+// RESALE / DEFAULT — 嚴格到分回歸（design §14 / NFR-1 / AC-1）
+// ===========================================
+//
+// 成屋（resale，DEFAULT）basis = 買價 → resolveLoan(買價,…) 是今日 program 模式的「同一個呼叫」，
+// 故 loanAmount / 利率 / initialInvestment / 兩路徑期末財富與加入 presale 功能前「到分一致」。
+// 以 toBe（嚴格）釘死：成屋 calculateAnalysis 的 loanAmount 與 initialInvestment 等於
+// resolveLoan(買價) 的輸出；presaleFunding 行 ABSENT；loanBasisPrice 預設 = 買價 → 鑑價行不回歸。
+describe('RESALE/DEFAULT — strict to-the-cent regression（design §14 / NFR-1 / AC-1）', () => {
+  // 以 App 成屋 compute path 建構：resolveLoan(買價, program, {…overrides, appraisalRatioPct:100})。
+  const effectiveOverrides = { appraisalRatioPct: 100 }
+  const resaleResolved = resolveLoan(
+    design2Property.purchasePrice, // 1321（basis = 買價，成屋）
+    '一般貸款',
+    effectiveOverrides,
+  )
+  const financialForEngine: FinancialData = {
+    ...design2Financial,
+    loanAmount: resaleResolved.loanAmount,
+    loanInterestRate: resaleResolved.blendedRate,
+  }
+  const scenarioResale: ScenarioData = {
+    ...design2Scenario,
+    resolvedLoan: resaleResolved,
+    loanOverrides: effectiveOverrides,
+    // 成屋：presaleFunding undefined；loanBasisPrice 預設 = 買價。
+  }
+
+  it('成屋 loanAmount === resolveLoan(買價,…).loanAmount === 924.7（toBe 嚴格）', () => {
+    expect(resaleResolved.loanAmount).toBe(924.7) // 1321 × 0.7
+    const res = calculateAnalysis(design2Property, financialForEngine, scenarioResale, null)
+    // initialInvestment = 買價 − loanAmount，成屋 = 自備款（= 1321 − 924.7）。
+    expect(res.sellNow.initialInvestment).toBe(design2Property.purchasePrice - 924.7)
+    // SELL / HOLD 以同一 initialInvestment 起算（identity，兩路徑同源）。
+    expect(res.holdAndRent.remainingLoan).toBeDefined()
+  })
+
+  it('成屋：財務欄位 toBe 嚴格等於 resolveLoan 輸出（loanAmount / blendedRate）', () => {
+    expect(financialForEngine.loanAmount).toBe(resaleResolved.loanAmount)
+    expect(financialForEngine.loanInterestRate).toBe(resaleResolved.blendedRate)
+    // 成屋 blendedRate === 一般貸款方案利率 2.2（cap=Infinity，無混合）。
+    expect(resaleResolved.blendedRate).toBe(2.2)
+  })
+
+  it('成屋：presaleFunding 行 ABSENT、鑑價基準行 ABSENT（鑑價 100 → 不 binding）→ DOM 不回歸', () => {
+    const res = calculateAnalysis(design2Property, financialForEngine, scenarioResale, null)
+    expect(
+      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.presaleFunding'),
+    ).toBeUndefined()
+    expect(
+      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.appraisalBasis'),
     ).toBeUndefined()
   })
 
-  it('downPaymentResolved=undefined（program/manual 模式）→ 行 ABSENT（DOM 不回歸）', () => {
-    const res = analyzeWithDp(undefined)
+  it('成屋 ≡ 直接 program 路徑：loanBasisPrice 預設 === 買價（initialInvestment 到分不漂移）', () => {
+    // 成屋 loanBasisPrice 只用於鑑價基準行的字串內插；鑑價 100 → 該行 ABSENT → 從不被消費。
+    // initialInvestment = 買價 − loanAmount（純減法，無複利），故不傳/傳 買價 到分嚴格相等。
+    const resDefault = calculateAnalysis(design2Property, financialForEngine, scenarioResale, null)
+    const resExplicit = calculateAnalysis(
+      design2Property,
+      financialForEngine,
+      { ...scenarioResale, loanBasisPrice: design2Property.purchasePrice },
+      null,
+    )
+    expect(resExplicit.sellNow.initialInvestment).toBe(resDefault.sellNow.initialInvestment)
+    // 兩者皆不含鑑價基準行（loanBasisPrice 的唯一消費點）→ loanBasisPrice 對成屋 DOM 無影響。
     expect(
-      res.sellNow.breakdown.lines.find((l) => l.id === 'financial.downPaymentCap'),
+      resDefault.sellNow.breakdown.lines.find((l) => l.id === 'financial.appraisalBasis'),
     ).toBeUndefined()
+    expect(
+      resExplicit.sellNow.breakdown.lines.find((l) => l.id === 'financial.appraisalBasis'),
+    ).toBeUndefined()
+    // 期末財富到 6 dp 相等（同一前向複利路徑；浮點複算噪音 < 1e-6）。
+    expect(resExplicit.sellEndWealth.endWealth).toBeCloseTo(resDefault.sellEndWealth.endWealth, 6)
+    expect(resExplicit.holdEndWealth.endWealth).toBeCloseTo(resDefault.holdEndWealth.endWealth, 6)
   })
 })

@@ -24,7 +24,7 @@ import { ResultsPanel } from './ResultsPanel'
 import { calculateAnalysis, formatMoneyBreakdown } from '../../utils/calculator'
 import { HOUSE_TYPE_PROFILES } from '../../utils/houseType'
 import { LOAN_PROGRAM_PROFILES, resolveLoan } from '../../utils/loanProgram'
-import type { PropertyData, FinancialData, ScenarioData, LiquidityResolved, DownPaymentResolved } from '../../types'
+import type { PropertyData, FinancialData, ScenarioData, LiquidityResolved, PresaleFunding } from '../../types'
 
 afterEach(() => cleanup())
 
@@ -697,31 +697,32 @@ describe('鑑價基準（Part A）+ 自備款/雜費（Part B）— design §12.
     }
   })
 
-  // --- T-DP10：頭期款 cap 行渲染（capped → line-downPaymentCap 出現；undefined → ABSENT；AC-10） ---
-  it('T-DP10a downPaymentResolved.capped=true → line-downPaymentCap 渲染（含 formula/note）', () => {
-    const dpResolved: DownPaymentResolved = {
-      loanAmount: 924.7,
-      downPayment: 396.3,
-      bankMax: 924.7,
-      wantLoan: 1121,
-      capped: true,
-      minDownPayment: 396.3,
+  // --- T-P10（AC-11/AC-12）：預售屋資金結構行渲染（presaleFunding → line-presaleFunding；undefined → ABSENT） ---
+  // 註：取代舊的 T-DP10（舊 downPaymentCap 模型已廢止；見 summary「被取代的測試」）。
+  // baseProperty.purchasePrice = 1000；取一個預售屋資金結構（頭期款 200、母數 800、LTV 70 → 銀行貸款 560）。
+  it('T-P10a presaleFunding 存在 → line-presaleFunding 渲染（含 formula/note）', () => {
+    const pf: PresaleFunding = {
+      loanBasis: 800, // 1000 − 200
+      bankLoan: 560, // 800 × 0.7
+      downPayment: 200,
+      selfPayRemainder: 240, // 800 − 560
+      totalCashNow: 440, // 1000 − 560 = 200 + 240
     }
     const result = calculateAnalysis(
       baseProperty,
-      { ...baseFinancial, loanAmount: dpResolved.loanAmount },
-      { ...baseScenario, downPaymentResolved: dpResolved },
+      { ...baseFinancial, loanAmount: pf.bankLoan }, // 預售屋餵引擎 loanAmount = bankLoan
+      { ...baseScenario, presaleFunding: pf, loanBasisPrice: pf.loanBasis },
       null,
     )
     render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
-    const line = screen.getByTestId('line-downPaymentCap')
+    const line = screen.getByTestId('line-presaleFunding')
     expect(line).toBeTruthy()
-    expect(line.textContent).toContain('頭期款不足提示')
-    expect(line.textContent).toContain('銀行最多可貸')
+    expect(line.textContent).toContain('預售屋資金結構')
+    expect(line.textContent).toContain('貸款母數')
     expect(line.textContent).toContain('個人信用') // note
   })
 
-  it('T-DP10b downPaymentResolved=undefined（default 模式）→ line-downPaymentCap ABSENT', () => {
+  it('T-P10b presaleFunding=undefined（成屋/default 模式）→ line-presaleFunding ABSENT', () => {
     const result = calculateAnalysis(
       baseProperty,
       { ...baseFinancial, otherPurchaseCostsWan: 0 },
@@ -729,6 +730,6 @@ describe('鑑價基準（Part A）+ 自備款/雜費（Part B）— design §12.
       null,
     )
     render(<ResultsPanel result={result} holdingYears={5} alternativeInvestmentReturn={5} />)
-    expect(screen.queryByTestId('line-downPaymentCap')).toBeNull()
+    expect(screen.queryByTestId('line-presaleFunding')).toBeNull()
   })
 })

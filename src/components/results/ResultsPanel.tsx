@@ -140,8 +140,8 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
   // Part A/B（design §5.5/§7.3）：鑑價基準 / 自備款行（僅偏離預設時引擎才 push；anti-drift，純 render）。
   const appraisalBasisLine = lineOf(sellNow.breakdown, 'financial.appraisalBasis');
   const selfPayLine = lineOf(sellNow.breakdown, 'financial.selfPay');
-  // 頭期款不足提示行（design §7.3；僅 downPayment 模式 capped 時引擎才 push；anti-drift，純 render）。
-  const downPaymentCapLine = lineOf(sellNow.breakdown, 'financial.downPaymentCap');
+  // 預售屋資金結構行（design §7.3/§7.4；僅預售屋時引擎才 push；anti-drift，純 render）。
+  const presaleFundingLine = lineOf(sellNow.breakdown, 'financial.presaleFunding');
 
   return (
     <div className="space-y-6">
@@ -171,7 +171,7 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
 
       {/* 房屋類型 / 貸款方案 / 混合貸款（design §5；engine-sourced，純 render，anti-drift）。
           僅在 App 有 thread 房屋類型/貸款方案時出現（breakdown 無該行則不 render）。 */}
-      {(houseTypeLine || loanProgramLine || loanBlendLine || appraisalBasisLine || selfPayLine || downPaymentCapLine) && (
+      {(houseTypeLine || loanProgramLine || loanBlendLine || appraisalBasisLine || selfPayLine || presaleFundingLine) && (
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 space-y-2 text-sm">
           {houseTypeLine && (
             <div data-testid="line-houseType" className="flex items-start justify-between gap-3">
@@ -223,13 +223,13 @@ export function ResultsPanel({ result, holdingYears, alternativeInvestmentReturn
               </span>
             </div>
           )}
-          {downPaymentCapLine && (
-            <div data-testid="line-downPaymentCap" className="flex items-start justify-between gap-3">
-              <span className="text-gray-600 shrink-0">{downPaymentCapLine.label}</span>
+          {presaleFundingLine && (
+            <div data-testid="line-presaleFunding" className="flex items-start justify-between gap-3">
+              <span className="text-gray-600 shrink-0">{presaleFundingLine.label}</span>
               <span className="text-gray-800 text-right">
-                {downPaymentCapLine.formula}
-                {downPaymentCapLine.note && (
-                  <span className="block text-[11px] text-amber-600 mt-0.5">※ {downPaymentCapLine.note}</span>
+                {presaleFundingLine.formula}
+                {presaleFundingLine.note && (
+                  <span className="block text-[11px] text-amber-600 mt-0.5">※ {presaleFundingLine.note}</span>
                 )}
               </span>
             </div>

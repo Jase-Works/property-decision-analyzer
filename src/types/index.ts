@@ -66,24 +66,32 @@ export interface LoanProgramProfile {
 }
 
 /**
- * 貸款輸入模式（design §3）。三種：
+ * 貸款輸入模式（design §3）。兩種：
  *   - 'program'（依方案 LTV 推算，DEFAULT）：由 LTV/利率/額度上限推得 loanAmount。
  *   - 'manual'（自訂貸款金額）：使用者直接輸入 loanAmount。
- *   - 'downPayment'（頭期款）：使用者輸入頭期款，loan = 買價 − 頭期款（cap 於銀行上限）。
+ * 房屋狀態（成屋/預售屋）與此正交，見 HouseStatus。
  */
-export type LoanInputMode = 'program' | 'manual' | 'downPayment';
+export type LoanInputMode = 'program' | 'manual';
 
 /**
- * 頭期款模式解析結果（design §4.1）。純由 resolveDownPaymentLoan 建構（NFR-5）。
- * 餵引擎的 loanAmount 已 cap 於 bankMax（= resolveLoan(...).loanAmount）、clamp ≥ 0。
+ * 房屋狀態（design §3）。決定貸款母數基準（成屋 = 買價；預售屋 = 買價 − 頭期款）。
+ *   - 'resale'（成屋，中古/新成屋；DEFAULT）：無頭期款，銀行貸款 = 買價 × LTV。
+ *   - 'presale'（預售屋）：先付頭期款，貸款母數 = 買價 − 頭期款，銀行貸款 = (買價 − 頭期款) × LTV。
+ * 僅在 loanInputMode==='program' 時有意義；manual 模式忽略此狀態與頭期款。
  */
-export interface DownPaymentResolved {
-  loanAmount: number;      // 餵引擎的實際貸款額（已 cap 於 bankMax、clamp ≥ 0；萬元）
-  downPayment: number;     // 實際採用的頭期款（= purchasePrice − loanAmount；cap 後可能 > 使用者輸入）
-  bankMax: number;         // 銀行最多可貸（= resolveLoan(...).loanAmount，鑑價/成數/cap/回退後）
-  wantLoan: number;        // 使用者想貸（= max(0, purchasePrice − 使用者輸入頭期款)）
-  capped: boolean;         // wantLoan 是否超過 bankMax 而被 cap（→ 觸發提示）
-  minDownPayment: number;  // 若 capped：至少需準備的頭期款 Y = max(0, purchasePrice − bankMax)
+export type HouseStatus = 'resale' | 'presale';
+
+/**
+ * 預售屋資金結構解析結果（design §4.1）。純由 resolvePresaleFunding 建構（NFR-5）。
+ * bankLoan 為呼叫端以貸款母數（買價 − 頭期款）為基準呼叫 resolveLoan 的 loanAmount；
+ * 本型別不做任何天花板運算，只做減法（§4.2）。
+ */
+export interface PresaleFunding {
+  loanBasis: number;        // 貸款母數 = max(0, 買價 − 頭期款)（萬元）
+  bankLoan: number;         // 銀行貸款 = resolveLoan(買價−頭期款,…).loanAmount（已 clamp ≥0 且 ≤ loanBasis）
+  downPayment: number;      // 採用的頭期款（clamp 後；0 ≤ · ≤ 買價）
+  selfPayRemainder: number; // 自備款 = loanBasis − bankLoan（= (買價−頭期款)×(1−LTV)，鑑價100/無cap時）
+  totalCashNow: number;     // 今日總現金 = 頭期款 + 自備款 = 買價 − bankLoan
 }
 
 /** resolveLoan 的可選覆寫（三參數皆可編輯；design §4.6）。 */
@@ -232,10 +240,16 @@ export interface ScenarioData {
   /** resolveLoan 使用的有效覆寫（可選，供 breakdown 顯示實際 LTV/利率/cap）。 */
   loanOverrides?: LoanOverrides;
   /**
-   * 頭期款模式解析結果（design §4.1；可選，僅 loanInputMode==='downPayment' 時設定）。
-   * 供 breakdown 的 financial.downPaymentCap 提示行顯示；不被任何算術讀取。
+   * 預售屋資金結構解析結果（design §4.1；可選，僅 houseStatus==='presale'（且 program 模式）時設定）。
+   * 供 breakdown 的 financial.presaleFunding 資金結構行顯示；不被任何算術讀取。
    */
-  downPaymentResolved?: DownPaymentResolved;
+  presaleFunding?: PresaleFunding;
+  /**
+   * 貸款母數基準（萬元；design §7.3）。成屋/manual = 買價；預售屋 = 買價 − 頭期款。
+   * 僅供 calculator 鑑價基準行（financial.appraisalBasis）在預售屋以母數內插「成交價/基準」槽，
+   * 使該行與母-基準的 loanBase 一致（成屋時 === purchasePrice → 不回歸）。不參與任何算術。
+   */
+  loanBasisPrice?: number;
 }
 
 // ===========================================

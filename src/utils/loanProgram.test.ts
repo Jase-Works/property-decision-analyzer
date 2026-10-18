@@ -14,7 +14,7 @@ import { describe, it, expect } from 'vitest'
 import {
   LOAN_PROGRAM_PROFILES,
   resolveLoan,
-  resolveDownPaymentLoan,
+  resolvePresaleFunding,
 } from './loanProgram'
 import type { LoanProgram } from '../types'
 import { HOUSE_TYPE_PROFILES } from './houseType'
@@ -440,110 +440,143 @@ describe('LOAN-PROGRAM — 鑑價比例 floor（Part A；design §5/§12.1）', 
 })
 
 // ===========================================
-// DOWN-PAYMENT — resolveDownPaymentLoan（design §4；頭期款第三輸入模式）
+// PRESALE — resolvePresaleFunding（design §4/§5；成屋/預售屋貸款模型）
 // ===========================================
 //
-// 核心：loan = 買價 − 頭期款，cap 於銀行上限 bankMax（= resolveLoan(...).loanAmount，
-// 重用既有 baseLoanable/cap/回退邏輯，不重算天花板）。oracle 取自 design §12/§13。
-// 多數 bankMax 由 LIVE resolveLoan 呼叫推得（NFR-3：單一真實來源 end-to-end）。
-describe('DOWN-PAYMENT — resolveDownPaymentLoan（design §4）', () => {
-  // T-DP1（AC-1，嚴格 default-mode 回歸）：加入新 helper 不得擾動 resolveLoan 到分。
-  it('T-DP1 嚴格回歸：resolveLoan(1321,一般貸款,{ltv70,鑑價100}).loanAmount toBe 924.7（不受新 helper 影響）', () => {
+// 核心修正（取代舊的 resolveDownPaymentLoan 模型 loan=min(買價−頭期款, 買價×LTV)）：
+//   成屋（resale）：銀行貸款 = 買價 × LTV（basis = 買價）。
+//   預售屋（presale）：貸款母數 = 買價 − 頭期款；銀行貸款 = (買價 − 頭期款) × LTV
+//                     （basis = 買價 − 頭期款，LTV 乘的是母數，不是買價）；
+//                     自備款 = 母數 − 銀行貸款；今日總現金 = 頭期款 + 自備款 = 買價 − 銀行貸款。
+// bankLoan 由 LIVE resolveLoan(買價−頭期款,…) 推得（NFR-3：單一天花板來源 end-to-end）；
+// resolvePresaleFunding 只做純減法拆解（§4.1/§4.2）。oracle 取自 design §5/§12/§13。
+describe('PRESALE — resolvePresaleFunding（design §4/§5）', () => {
+  // T-P1（AC-1，嚴格 default-mode/成屋 回歸）：加入新 helper 不得擾動 resolveLoan 到分。
+  it('T-P1 嚴格回歸：resolveLoan(1321,一般貸款,{ltv70,鑑價100}).loanAmount toBe 924.7（成屋天花板不受新 helper 影響）', () => {
     expect(
       resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount,
     ).toBe(924.7)
   })
 
-  // T-DP2（AC-2，cap path，LIVE resolveLoan）：頭期款 200 < 最低下限 → cap + 提示。
-  it('T-DP2 cap path（LIVE bankMax）：頭期款 200 → loan 924.7、頭期款 396.3、capped、wantLoan 1121、minDown 396.3', () => {
-    const bankMax = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
-    expect(bankMax).toBe(924.7)
-    const r = resolveDownPaymentLoan(1321, 200, bankMax)
-    expect(r.loanAmount).toBe(924.7)
-    // downPayment / minDownPayment 由 price − loanAmount / price − max 相減得出，
-    // IEEE754 相減有尾差（1321 − 924.7 = 396.29999…）；沿用檔內既有「相減值用 toBeCloseTo(…,6)」慣例
-    // （見 T-* initialInvestment）。helper 回傳 unrounded 值（design §4.2：rounding 僅 display）。
-    expect(r.downPayment).toBeCloseTo(396.3, 6)
-    expect(r.capped).toBe(true)
-    expect(r.wantLoan).toBe(1121)
-    expect(r.minDownPayment).toBeCloseTo(396.3, 6)
+  // T-P2（AC-P2，Oracle A，LIVE resolveLoan）：買價 1321、頭期款 321、LTV 70、鑑價 100
+  //   → 母數 1000、銀行貸款 700、自備款 300、總現金 621。
+  it('T-P2 Oracle A（LIVE）：頭期款 321 → 母數 1000 / 銀行貸款 700 / 自備款 300 / 總現金 621', () => {
+    const bankLoan = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    expect(bankLoan).toBe(700) // 母數 1000 × 0.7 = 700（整數基準 → 到分乾淨）
+    const r = resolvePresaleFunding(1321, 321, bankLoan)
+    expect(r.loanBasis).toBe(1000)
+    expect(r.bankLoan).toBe(700)
+    expect(r.selfPayRemainder).toBe(300)
+    expect(r.totalCashNow).toBe(621)
+    expect(r.downPayment).toBe(321)
   })
 
-  // T-DP3（AC-3，at/below max）：頭期款 500 → wantLoan 821 ≤ 924.7 → 不 cap。
-  it('T-DP3 at/below max（LIVE bankMax）：頭期款 500 → loan 821、頭期款 500、!capped、minDown 396.3', () => {
-    const bankMax = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
-    const r = resolveDownPaymentLoan(1321, 500, bankMax)
-    expect(r.loanAmount).toBe(821)
-    expect(r.downPayment).toBe(500)
-    expect(r.capped).toBe(false)
-    expect(r.minDownPayment).toBeCloseTo(396.3, 6) // 相減尾差；見 T-DP2 註解
+  // T-P3（AC-P3，Oracle B，LIVE resolveLoan）：頭期款 121 → 母數 1200、銀行貸款 840、
+  //   自備款 360（task-pinned），總現金 481（= 1321 − 840 = 121 + 360，derived）。
+  it('T-P3 Oracle B（LIVE）：頭期款 121 → 母數 1200 / 銀行貸款 840 / 自備款 360 / 總現金 481', () => {
+    const bankLoan = resolveLoan(1200, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    expect(bankLoan).toBe(840) // 1200 × 0.7 = 840
+    const r = resolvePresaleFunding(1321, 121, bankLoan)
+    expect(r.loanBasis).toBe(1200)
+    expect(r.bankLoan).toBe(840)
+    expect(r.selfPayRemainder).toBe(360)
+    expect(r.totalCashNow).toBe(481)
+    expect(r.downPayment).toBe(121)
   })
 
-  // T-DP4（AC-4，≥ 買價）：頭期款 ≥ 買價 → loan 0、頭期款 = 買價、!capped。
-  it('T-DP4 頭期款 ≥ 買價 → loan 0、頭期款 1321、!capped（= 與 > 兩種）', () => {
+  // T-P4（AC-P4，頭期款 ≥ 買價）：母數 0 → resolveLoan(0,…)=0 → loan 0、自備 0、總現金 = 買價。
+  it('T-P4 頭期款 ≥ 買價 → 母數 0、銀行貸款 0、自備款 0、總現金 1321（= 與 > 兩種）', () => {
+    expect(resolveLoan(0, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount).toBe(0)
     for (const dp of [1321, 2000]) {
-      const r = resolveDownPaymentLoan(1321, dp, 924.7)
-      expect(r.loanAmount).toBe(0)
-      expect(r.downPayment).toBe(1321)
-      expect(r.capped).toBe(false)
+      const r = resolvePresaleFunding(1321, dp, 0)
+      expect(r.loanBasis).toBe(0)
+      expect(r.bankLoan).toBe(0)
+      expect(r.selfPayRemainder).toBe(0)
+      expect(r.totalCashNow).toBe(1321)
+      expect(r.downPayment).toBe(1321) // clamp 到買價
     }
   })
 
-  // T-DP5（AC-5，0/neg/NaN，bankMax ≤ price）：皆視為 0-down → 借 bankMax、capped、全欄有限。
-  it('T-DP5 0/負/NaN（bankMax ≤ price）→ loan 924.7（借滿上限）、capped、頭期款 396.3、minDown 396.3、全欄有限', () => {
+  // T-P5（AC-P5，0/負/NaN 頭期款 → 成屋等效）：母數 1321 → loan 924.7、自備 396.3、總現金 396.3。
+  it('T-P5 0/負/NaN 頭期款（LIVE）→ 母數 1321、銀行貸款 924.7、自備款 396.3、總現金 396.3（成屋等效）、全欄有限', () => {
+    const bankLoan = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    expect(bankLoan).toBe(924.7)
     for (const dp of [0, -5, NaN]) {
-      const r = resolveDownPaymentLoan(1321, dp, 924.7)
-      expect(r.loanAmount).toBe(924.7)
-      expect(r.capped).toBe(true)
-      expect(r.downPayment).toBeCloseTo(396.3, 6) // 相減尾差；見 T-DP2 註解
-      expect(r.minDownPayment).toBeCloseTo(396.3, 6)
-      for (const v of [r.loanAmount, r.downPayment, r.bankMax, r.wantLoan, r.minDownPayment]) {
+      const r = resolvePresaleFunding(1321, dp, bankLoan)
+      expect(r.loanBasis).toBe(1321)
+      expect(r.bankLoan).toBe(924.7)
+      // 相減尾差（1321 − 924.7 = 396.29999…）；helper 回傳 unrounded 值（§4.2：rounding 僅 display）。
+      expect(r.selfPayRemainder).toBeCloseTo(396.3, 6)
+      expect(r.totalCashNow).toBeCloseTo(396.3, 6)
+      expect(r.downPayment).toBe(0)
+      for (const v of [r.loanBasis, r.bankLoan, r.selfPayRemainder, r.totalCashNow, r.downPayment]) {
         expect(Number.isFinite(v)).toBe(true)
       }
     }
   })
 
-  // T-DP5b（AC-5b，HIGH-1 guard，bankMax > price）：min(wantLoan, max) 必須 clamp 到 price，非化簡為 max。
-  it('T-DP5b bankMax > price（LTV override >100）：resolveDownPaymentLoan(1000,0,1200) → loan 1000（非 1200）、頭期款 0、!capped、minDown 0', () => {
-    const r = resolveDownPaymentLoan(1000, 0, 1200)
-    expect(r.loanAmount).toBe(1000)
-    expect(r.downPayment).toBe(0)
-    expect(r.capped).toBe(false)
-    expect(r.minDownPayment).toBe(0)
+  // T-P6（AC-P6 + AC-A2，鑑價 interaction，LIVE）：鑑價 < 100 在兩個基準皆壓低天花板。
+  it('T-P6 鑑價 interaction（LIVE，兩個基準）：預售屋母數 1000 與成屋基準 1321 下，鑑價 80 < 100 皆壓低貸款', () => {
+    // 預售屋母數基準 1000：鑑價 100 → 700；鑑價 80 → min(1000×0.8,1000)×0.7 = 800×0.7 = 560。
+    const presale100 = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    const presale80 = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 80 }).loanAmount
+    expect(presale100).toBe(700)
+    expect(presale80).toBe(560)
+    expect(presale80).toBeLessThan(presale100)
+    // 鑑價 80 → 自備款升高：1000 − 560 = 440 > 300。
+    expect(resolvePresaleFunding(1321, 321, presale80).selfPayRemainder).toBe(440)
+    // 成屋基準 1321：鑑價 100 → 924.7；鑑價 80 → min(1321×0.8,1321)×0.7 = 1056.8×0.7 = 739.76。
+    const resale100 = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    const resale80 = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 80 }).loanAmount
+    expect(resale100).toBe(924.7)
+    expect(resale80).toBeCloseTo(739.76, 6)
+    expect(resale80).toBeLessThan(resale100)
   })
 
-  // T-DP6（AC-6，bankMax 0）：鑑價比例 0 → bankMax 0 → loan 0、minDown = 買價。
-  it('T-DP6 bankMax = 0：任何頭期款 → loan 0、minDown 1321、全欄有限', () => {
-    const r = resolveDownPaymentLoan(1321, 500, 0)
-    expect(r.loanAmount).toBe(0)
-    expect(r.minDownPayment).toBe(1321)
-    for (const v of [r.loanAmount, r.downPayment, r.bankMax, r.wantLoan, r.minDownPayment]) {
+  // T-P7（AC-P7，load-bearing min）：LTV>100 使 bankLoan > 母數 → min(bankLoan, loanBasis) clamp。
+  it('T-P7 load-bearing min：resolvePresaleFunding(1000,200,1000) → 母數 800、銀行貸款 800（非 1000）、自備款 0、總現金 200', () => {
+    // 模擬 resolveLoan(800, …, LTV 125%) = 800×1.25 = 1000 > 母數 800。
+    const r = resolvePresaleFunding(1000, 200, 1000)
+    expect(r.loanBasis).toBe(800)
+    expect(r.bankLoan).toBe(800) // clamp 到母數，非 1000
+    expect(r.selfPayRemainder).toBe(0)
+    expect(r.totalCashNow).toBe(200)
+  })
+
+  // T-P8（AC-P8，bankLoan 0）：鑑價 0 / LTV 0 → bankLoan 0 → 自備款 = 母數、總現金 = 買價。
+  it('T-P8 bankLoan = 0：resolvePresaleFunding(1321,321,0) → 銀行貸款 0、自備款 1000、總現金 1321、全欄有限', () => {
+    const r = resolvePresaleFunding(1321, 321, 0)
+    expect(r.bankLoan).toBe(0)
+    expect(r.selfPayRemainder).toBe(1000)
+    expect(r.totalCashNow).toBe(1321)
+    for (const v of [r.loanBasis, r.bankLoan, r.selfPayRemainder, r.totalCashNow, r.downPayment]) {
       expect(Number.isFinite(v)).toBe(true)
     }
   })
 
-  // T-DP7（AC-7，鑑價 interaction，LIVE resolveLoan）：降低鑑價 → bankMax 降 → 同一頭期款 capped 由 false→true、minDown 上升。
-  it('T-DP7 鑑價 interaction（LIVE）：鑑價 100 vs 80 → 同頭期款 450 的 capped flip、minDown 上升', () => {
-    const bmHi = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
-    const bmLo = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 80 }).loanAmount
-    expect(bmLo).toBeLessThan(bmHi)
-    const rHi = resolveDownPaymentLoan(1321, 450, bmHi)
-    const rLo = resolveDownPaymentLoan(1321, 450, bmLo)
-    expect(rHi.capped).toBe(false)
-    expect(rLo.capped).toBe(true)
-    expect(rLo.minDownPayment).toBeGreaterThan(rHi.minDownPayment)
-  })
-
-  // T-DP8（AC-8，兩路徑期末財富皆連動）：不同頭期款 → 不同 loanAmount → 兩路徑 end-wealth 皆不同。
-  it('T-DP8 兩路徑期末財富皆連動：頭期款 200 vs 600 → sellEW/holdEW 皆不同', () => {
-    const bankMax = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
-    const rate = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).blendedRate
-    const loanA = resolveDownPaymentLoan(1321, 200, bankMax).loanAmount
-    const loanB = resolveDownPaymentLoan(1321, 600, bankMax).loanAmount
+  // T-P9（AC-9，兩路徑期末財富皆連動，LIVE）：不同頭期款 → 不同母數 → 不同 bankLoan → 兩路徑 end-wealth 皆不同。
+  it('T-P9 兩路徑期末財富皆連動（LIVE）：母數 1000（頭期款 321）vs 母數 800（頭期款 521）→ sellEW/holdEW 皆不同', () => {
+    const rate = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).blendedRate
+    const loanA = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount // 700
+    const loanB = resolveLoan(800, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount // 560
     expect(loanA).not.toBeCloseTo(loanB, 1)
     const a = endWealthsFromLoan(loanA, rate)
     const b = endWealthsFromLoan(loanB, rate)
     expect(a.sellEW.endWealth).not.toBeCloseTo(b.sellEW.endWealth, 1)
     expect(a.holdEW.endWealth).not.toBeCloseTo(b.holdEW.endWealth, 1)
+  })
+
+  // T-P10（AC-10，identity 兩狀態，LIVE）：initialInvestment = 買價 − loanAmount；預售屋 == totalCashNow。
+  it('T-P10 identity（LIVE）：成屋 initialInvestment == 1321 − resolveLoan(1321,…)；預售屋 == 1321 − resolveLoan(1000,…) == totalCashNow', () => {
+    // 成屋
+    const resaleLoan = resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount
+    const resaleInitial = 1321 - resaleLoan
+    expect(resaleInitial).toBeCloseTo(396.3, 6)
+    // 預售屋（Oracle A）
+    const presaleLoan = resolveLoan(1000, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 }).loanAmount // 700
+    const funding = resolvePresaleFunding(1321, 321, presaleLoan)
+    const presaleInitial = 1321 - presaleLoan
+    expect(presaleInitial).toBe(621)
+    expect(presaleInitial).toBe(funding.totalCashNow) // identity：買價 − bankLoan == 頭期款 + 自備款
   })
 })

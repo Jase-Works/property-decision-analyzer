@@ -15,7 +15,7 @@ import type {
   LoanOverrides,
   ResolvedLoan,
   HouseTypeProfile,
-  DownPaymentResolved,
+  PresaleFunding,
 } from '../types'
 
 /**
@@ -173,55 +173,54 @@ export function resolveLoan(
 }
 
 /**
- * 頭期款模式解析（design §4.2；頭期款第三輸入模式）。
+ * 預售屋資金結構解析（design §4.1/§4.2；成屋/預售屋貸款模型）。
  *
- * 使用者的心智模型：買價 XXXX 萬，先付頭期款，剩餘款項去跟銀行貸款；但銀行能貸的金額
- * 受成數/鑑價/方案（/個人信用）影響而有上限。本函數把這個方向算出來：
- *   wantLoan   = max(0, 買價 − 頭期款)
- *   loanAmount = min(wantLoan, bankMax)   // cap 於銀行上限
- * 其中 bankMax 由呼叫端的 resolveLoan(...).loanAmount 提供（§2：重用既有天花板邏輯，
- * 不在此重算鑑價 floor / LTV / 額度上限 / 混合 / 適用性回退）。本函數不呼叫 resolveLoan。
+ * 使用者確認的心智模型（原始需求 messages 4, 11）：買價 XXXX 萬，預售屋先付頭期款
+ * （訂金＋簽約金＋各期開工款），剩餘的「貸款母數」= 買價 − 頭期款，再去跟銀行貸款；
+ * 銀行能貸的成數受鑑價/方案/成數（/個人信用）影響。關鍵修正：**LTV 乘的是貸款母數
+ * （買價 − 頭期款），不是買價**。例：買價 1321、頭期款 321、LTV 70% → 母數 1000、
+ * 銀行貸款 1000×0.7 = 700、自備款 1000 − 700 = 300、今日總現金 = 321 + 300 = 621。
  *
- * 誠實標示（§8）：bankMax 為「方案/成數/鑑價上限」的估算基準，非核貸保證；不建模個人信用。
+ * 本函數為純減法——**不做任何天花板運算**。bankLoan 由呼叫端以貸款母數
+ * （買價 − 頭期款）為基準呼叫 resolveLoan(買價−頭期款,…).loanAmount 提供（§2：鑑價 floor
+ * / LTV / 額度上限 / 混合 / 適用性回退皆已套用於母數基準），本函數只消費該值並相減。
+ *
+ * 誠實標示（§8）：bankLoan 為「方案/成數/鑑價上限」的估算基準，非核貸保證；不建模個人信用。
  *
  * 守衛（§4.2；無除法 → 任何輸入皆有限、無 NaN/Infinity）：
  *   - 買價：非有限 → 0；負 → 0。
- *   - bankMax：非有限 → 0；負 → 0（resolveLoan 已 ≥ 0，此為雙重保險）。
- *   - 頭期款：空白/NaN/非有限 → 0（= 0-down，想貸滿）；負 → clamp 0；≥ 買價 → clamp 買價。
+ *   - 頭期款：空白/NaN/非有限 → 0（= 0-down，退化成成屋等效）；負 → clamp 0；≥ 買價 → clamp 買價。
+ *   - bankLoan：非有限 → 0；負 → 0（resolveLoan 已 ≥ 0，此為雙重保險）。
  *
- * ⚠️ loanAmount = min(wantLoan, bankMax) 的 min 為 load-bearing：resolveLoan 不 clamp
- *    ltvPct ≤ 100，故 bankMax 可能 > 買價（LTV override >100 + 一般貸款 cap Infinity）。
- *    此 min 保證 loanAmount ≤ 買價；不得化簡為 = bankMax（否則溢貸；AC-5b 釘死）。
+ * ⚠️ bankLoan = min(bankLoan, loanBasis) 的 min 為 load-bearing：resolveLoan 不 clamp
+ *    ltvPct ≤ 100，故 bankLoan 可能 > loanBasis（LTV override >100 + 一般貸款 cap Infinity）。
+ *    此 min 保證貸款 ≤ 貸款母數、自備款 ≥ 0；不得移除（AC-P7 釘死）。
  *
  * @param purchasePrice 買價（萬元；呼叫端已保證 Number.isFinite）
- * @param downPaymentInput 使用者輸入頭期款（萬元；可能 NaN/負/空/≥買價）
- * @param bankMax resolveLoan(...).loanAmount（已含鑑價 floor / LTV / 額度上限 / 混合 / 適用性回退）
+ * @param downPaymentInput 頭期款（萬元；可能 NaN/負/空/≥買價）
+ * @param bankLoan resolveLoan(買價−頭期款,…).loanAmount（已含鑑價 floor / LTV / cap / 混合 / 回退）
  */
-export function resolveDownPaymentLoan(
+export function resolvePresaleFunding(
   purchasePrice: number,
   downPaymentInput: number,
-  bankMax: number,
-): DownPaymentResolved {
-  const EPS = 1e-9 // 與 calculator.ts 既有浮點容差一致（§4.2）
-
+  bankLoan: number,
+): PresaleFunding {
   const price = Number.isFinite(purchasePrice) ? Math.max(0, purchasePrice) : 0
-  const max = Number.isFinite(bankMax) ? Math.max(0, bankMax) : 0
   // 頭期款守衛：空白/NaN/非有限 → 0；負 → 0；≥ 買價 → clamp 買價。
   const dpRaw = Number.isFinite(downPaymentInput) ? downPaymentInput : 0
   const dp = Math.min(Math.max(0, dpRaw), price)
 
-  const wantLoan = Math.max(0, price - dp)
-  const loanAmount = Math.min(wantLoan, max) // cap 於銀行上限；load-bearing min（見上方 ⚠️）
-  const capped = wantLoan > max + EPS
-  const downPayment = price - loanAmount // 實際頭期款（cap 後可能 > 使用者輸入）；0 ≤ · ≤ price
-  const minDownPayment = Math.max(0, price - max) // Y；capped 時顯示「至少準備 Y」
+  const loanBasis = Math.max(0, price - dp) // 貸款母數 ∈ [0, price]
+  // clamp ≥0 AND ≤ loanBasis（load-bearing min；見上方 ⚠️）
+  const loan = Number.isFinite(bankLoan) ? Math.max(0, Math.min(bankLoan, loanBasis)) : 0
+  const selfPayRemainder = loanBasis - loan // 自備款 ∈ [0, loanBasis]
+  const totalCashNow = price - loan // 今日總現金 = 頭期款 + 自備款 ∈ [0, price]
 
   return {
-    loanAmount,
-    downPayment,
-    bankMax: max,
-    wantLoan,
-    capped,
-    minDownPayment,
+    loanBasis,
+    bankLoan: loan,
+    downPayment: dp,
+    selfPayRemainder,
+    totalCashNow,
   }
 }

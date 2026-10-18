@@ -1043,6 +1043,8 @@ export function calculateAnalysis(
     property.purchasePrice,
     sellNow.initialInvestment,
     financial.otherPurchaseCostsWan ?? 0,
+    // 貸款母數基準（§7.3）：預售屋 = 買價 − 頭期款；成屋/manual 預設 = 買價（不回歸）。
+    scenario.loanBasisPrice ?? property.purchasePrice,
   );
 
   return {
@@ -1075,6 +1077,7 @@ function appendEndWealthAndMetaLines(
   purchasePrice: number, // HIGH-1：成交價，供鑑價基準公式內插 min(鑑價, 成交價)
   initialInvestment: number, // 頭期款（= sellNow.initialInvestment；NIT-1），供自備款公式
   otherCosts: number, // 其他購屋雜費（= financial.otherPurchaseCostsWan ?? 0），display-only
+  loanBasisPrice: number = purchasePrice, // 貸款母數基準（§7.3）；成屋 = 買價（預設，不回歸）；預售屋 = 買價 − 頭期款
 ): void {
   const alt = scenario.alternativeInvestmentReturn;
   const convention: IdleCashConvention = scenario.idleCashConvention ?? 'nominal';
@@ -1200,6 +1203,8 @@ function appendEndWealthAndMetaLines(
   // --- 鑑價基準行（Part A；design §5.5）：engine-sourced，anti-drift。 ---
   // 僅 appraisalBinding===true（ratio<100 且鑑價<成交價）時 push（§9 單一規則）；
   // 預設 ratio=100 → 不 push → DOM 不回歸（AC-2）。成交價由顯式參數 purchasePrice 內插。
+  // 成交價/基準 slot 用 loanBasisPrice（§7.3）：成屋 = 買價（預設，不回歸）；預售屋 = 買價 − 頭期款
+  // （母-基準），使此行與母-基準的 loanBase/鑑價一致。
   const resolvedForAppraisal = scenario.resolvedLoan;
   if (resolvedForAppraisal?.appraisalBinding === true) {
     metaLines.push({
@@ -1207,8 +1212,8 @@ function appendEndWealthAndMetaLines(
       label: '鑑價基準',
       value: resolvedForAppraisal.loanBase,
       unit: '萬',
-      formula: `鑑價比例 ${resolvedForAppraisal.appraisalRatioPct}% → 鑑價 ${f(resolvedForAppraisal.appraisalValue)}；可貸基準 = min(鑑價 ${f(resolvedForAppraisal.appraisalValue)}, 成交價 ${f(purchasePrice)}) = ${f(resolvedForAppraisal.loanBase)}`,
-      note: '鑑價＜成交價：銀行以兩者取低核貸，頭期款較「成交價估算」更高（鑑價比例為使用者假設，非抓取值）',
+      formula: `鑑價比例 ${resolvedForAppraisal.appraisalRatioPct}% → 鑑價 ${f(resolvedForAppraisal.appraisalValue)}；可貸基準 = min(鑑價 ${f(resolvedForAppraisal.appraisalValue)}, 基準 ${f(loanBasisPrice)}) = ${f(resolvedForAppraisal.loanBase)}`,
+      note: '鑑價＜基準：銀行以兩者取低核貸，自備款較「基準估算」更高（鑑價比例為使用者假設，非抓取值）',
     });
   }
 
@@ -1227,19 +1232,19 @@ function appendEndWealthAndMetaLines(
     });
   }
 
-  // --- 頭期款不足提示行（design §7.3）：engine-sourced，anti-drift。 ---
-  // 僅 downPayment 模式且 capped===true 時 push（§14 單一規則）；program/manual 模式
-  // downPaymentResolved===undefined → 不 push → DOM 不回歸（default-mode 到分保留）。
-  // value = minDownPayment（Y），formula 末尾數字 == f(Y)（anti-drift）。無算術變更。
-  const dp = scenario.downPaymentResolved;
-  if (dp && dp.capped) {
+  // --- 預售屋資金結構行（design §7.3）：engine-sourced，anti-drift。 ---
+  // 僅預售屋（scenario.presaleFunding 存在）時 push；成屋/manual presaleFunding===undefined
+  // → 不 push → DOM 不回歸（default-mode 到分保留）。value = totalCashNow，formula 末尾數字
+  // == f(totalCashNow)（anti-drift）。恆等：totalCashNow = 買價 − bankLoan = initialInvestment。無算術變更。
+  const pf = scenario.presaleFunding;
+  if (pf) {
     metaLines.push({
-      id: 'financial.downPaymentCap',
-      label: '頭期款不足提示',
-      value: dp.minDownPayment,
+      id: 'financial.presaleFunding',
+      label: '預售屋資金結構',
+      value: pf.totalCashNow,
       unit: '萬',
-      formula: `銀行最多可貸 ${f(dp.bankMax)}；頭期款至少需 = 買價 ${f(purchasePrice)} − 銀行最多可貸 ${f(dp.bankMax)} = ${f(dp.minDownPayment)}`,
-      note: '您的頭期款低於方案/成數上限所需的下限，已自動以銀行可貸上限計算；利率採方案/加權利率（簡化），實際核貸另受個人信用等影響',
+      formula: `貸款母數 = 買價 ${f(purchasePrice)} − 頭期款 ${f(pf.downPayment)} = ${f(pf.loanBasis)}；銀行貸款 = 母數 × 成數 = ${f(pf.bankLoan)}；自備款 = ${f(pf.loanBasis)} − ${f(pf.bankLoan)} = ${f(pf.selfPayRemainder)}；今日總現金 = 頭期款 ${f(pf.downPayment)} + 自備款 ${f(pf.selfPayRemainder)} = ${f(pf.totalCashNow)}`,
+      note: '預售屋：頭期款與自備款皆視為今日投入（未做分期時間折現）；銀行可貸亦受個人信用等影響，此為方案/成數/鑑價估算',
     });
   }
 
