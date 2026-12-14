@@ -9,7 +9,7 @@
  * 因此使用 toBeCloseTo 搭配各自標註的精度。
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   calculateMonthlyPayment,
   calculateRemainingPrincipal,
@@ -2075,6 +2075,9 @@ describe('RESALE/DEFAULT — strict to-the-cent regression（design §14 / NFR-1
   it('成屋 ≡ 直接 program 路徑：loanBasisPrice 預設 === 買價（initialInvestment 到分不漂移）', () => {
     // 成屋 loanBasisPrice 只用於鑑價基準行的字串內插；鑑價 100 → 該行 ABSENT → 從不被消費。
     // initialInvestment = 買價 − loanAmount（純減法，無複利），故不傳/傳 買價 到分嚴格相等。
+    // 引擎以 new Date() 推算已持有年數：兩次呼叫間時間流逝會造成 ~1e-7 漂移 → 固定系統時間。
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     const resDefault = calculateAnalysis(design2Property, financialForEngine, scenarioResale, null)
     const resExplicit = calculateAnalysis(
       design2Property,
@@ -2093,6 +2096,7 @@ describe('RESALE/DEFAULT — strict to-the-cent regression（design §14 / NFR-1
     // 期末財富到 6 dp 相等（同一前向複利路徑；浮點複算噪音 < 1e-6）。
     expect(resExplicit.sellEndWealth.endWealth).toBeCloseTo(resDefault.sellEndWealth.endWealth, 6)
     expect(resExplicit.holdEndWealth.endWealth).toBeCloseTo(resDefault.holdEndWealth.endWealth, 6)
+    vi.useRealTimers()
   })
 })
 

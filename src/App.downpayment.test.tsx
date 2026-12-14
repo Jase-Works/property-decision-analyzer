@@ -166,6 +166,11 @@ describe('甲案貸款模型 — App 連線 + 反污染（design §2/§5；FEAT-
     installMcpSpy();
     render(<App />);
     fillTaipeiXinyi();
+    // 等區域市場資料（MCP spy）到達再分析：否則第一次分析以買價回退當售價、第二次改用區域均價，
+    // 兩次期末財富差異來自市場資料到達時序，而非 record-only 頭期款/自備款。
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/區域均價推估/)).toBeTruthy();
+    }, { timeout: 3000 });
     // 關閉流動性折價，使 SELL 售價/淨現金在兩次計算間完全確定（排除 async 流動性折價時序干擾，
     // 專注驗證「record-only 頭期款/自備款不污染兩卡」）。
     const toggle = screen.getByText('套用流動性折價').closest('label')!.querySelector('input')!;
@@ -215,6 +220,24 @@ describe('甲案貸款模型 — App 連線 + 反污染（design §2/§5；FEAT-
     expect(holdEw1).toBeCloseTo(holdEw0, 1);
     // equityBasis 仍 = 200（不被 record-only 輸入污染）。
     expect(sellInit1).toBeCloseTo(200, 1);
+  });
+
+  it('T-P15 市場資料晚於分析到達 → 結果標記過期（請重新分析）；重算後售價改用區域均價', async () => {
+    installMcpSpy();
+    render(<App />);
+    fillTaipeiXinyi();
+    // 市場資料尚未到達即分析：售價以買價回退（≈ 1000，扣流動性折價）。
+    clickCalculate();
+    const price0 = await waitFor(() => num(screen.getByTestId('sellnow-line-estimatedSellingPrice').textContent));
+    expect(price0).toBeLessThanOrEqual(1000);
+    // 市場資料到達 → 預估售價基準改變 → 必須標記過期，不能讓使用者看著回退售價的結果。
+    await waitFor(() => {
+      expect(screen.getByTestId('result-stale-banner')).toBeTruthy();
+    }, { timeout: 3000 });
+    clickCalculate();
+    await waitFor(() => expect(screen.queryByTestId('result-stale-banner')).toBeNull());
+    const price1 = num(screen.getByTestId('sellnow-line-estimatedSellingPrice').textContent);
+    expect(price1).not.toBeCloseTo(price0, 0);
   });
 
   it('T-P13 一致性提示（AC4）：輸入自備款 ≠ 買價 − L0 → 提示顯示，但 equityBasis 仍 = 200', async () => {

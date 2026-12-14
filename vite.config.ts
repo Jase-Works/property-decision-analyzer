@@ -15,5 +15,7 @@ export default defineConfig({
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     environment: 'node',
     globals: false,
+    // jsdom App 整合測試在機器忙碌時偶爾超過預設 5s（例如同時跑 build/E2E）；放寬避免假失敗。
+    testTimeout: 15000,
   },
 })

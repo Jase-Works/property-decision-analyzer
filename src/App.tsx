@@ -262,6 +262,7 @@ function App() {
         propertyData,
         financialData,
         scenarioData,
+        marketData ?? null, // 市場資料晚於分析到達 → 預估售價改變 → 須標記過期
         effectiveLiquidity,
         userExpectedSellingPrice ?? null,
         growthMode,
@@ -282,6 +283,7 @@ function App() {
       propertyData,
       financialData,
       scenarioData,
+      marketData,
       effectiveLiquidity,
       userExpectedSellingPrice,
       growthMode,
