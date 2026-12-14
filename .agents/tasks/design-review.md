@@ -1,65 +1,117 @@
-# Design Review — 頭期款 (down-payment) 第三輸入模式
+# Design Review — end-wealth-redesign spec (requirements.md 2.1.0 + design.md 2.1.0)
 
-- **Reviewed doc**: `.agents/tasks/design.md` (REVISION pass; design self-reports addressing 1 HIGH + 2 MEDIUM + 2 NIT)
-- **Worktree**: `property-decision-analyzer/.worktrees/end-wealth-redesign`
-- **Reviewer stance**: fresh read, no prior context; every claim about existing source independently verified against the actual files.
-- **Verdict**: APPROVED (0 HIGH, 0 MEDIUM; NITs only)
-
----
-
-## Verified Assumptions (read the source, confirmed true)
-
-1. **`resolveLoan(...).loanAmount` IS the bank ceiling, and the design reuses it rather than re-deriving.** `src/utils/loanProgram.ts` computes `loanBase = min(appraisalValue, price)`, `baseLoanable = loanBase × ltvPct/100`, then cap/blend → `loanAmount`. The design consumes `resolvedLoan.loanAmount` as `bankMax` and never re-implements that math (design §2, §4.1). The new helper `resolveDownPaymentLoan` explicitly does NOT call `resolveLoan`; it takes `bankMax` as a param. No double logic. ✔
-
-2. **`resolveLoan` does NOT clamp `ltvPct ≤ 100`.** Source: `const ltvPct = overrides?.ltvPct ?? effective.defaultLtvPct` — no upper bound. 一般貸款 `loanCapWan: Infinity`. So with `appraisalRatioPct = 100` and `ltvPct > 100`, `bankMax = price × ltvPct/100 > price`. The design's HIGH-1 fix (the load-bearing `min(wantLoan, max)`, AC-5b/T-DP5b) is grounded in real source behavior, not a hypothetical. ✔
-
-3. **AC-2/AC-3 oracle is arithmetically correct.** `resolveLoan(1321, '一般貸款', { ltvPct: 70, appraisalRatioPct: 100 })`: price 1321, appraisalValue 1321, loanBase min(1321,1321)=1321, baseLoanable 1321×0.7 = 924.7, cap Infinity ⇒ unblended ⇒ `loanAmount === 924.7`. Design's named fixture (MEDIUM-1 fix) is exact. ✔
-
-4. **Both end-wealths thread off `loanAmount`.** `calculateSellNow` and `calculateHoldAndRent` each compute `initialInvestment = property.purchasePrice − financial.loanAmount`. `sellEndWealth` uses `sellNow.initialInvestment`; `holdEndWealth` back-derives an `initialInvestment` that also moves with `loanAmount` (via `propertyNetAtN`/`remainingLoan`/`totalInterestPaid`). Feeding the capped `loanAmount` through the unchanged `financialForEngine` path moves BOTH SELL and HOLD end-wealth (design FR-5, AC-8). End-wealth identity preserved. ✔
-
-5. **`appendEndWealthAndMetaLines` signature + conditional-push + idempotency exist as described.** It already receives `purchasePrice` and `initialInvestment (= sellNow.initialInvestment)` as explicit params; it reads meta off `scenario.*`; it pushes lines keyed by `id` and dedups via `pushUniqueLines`. The 鑑價基準 line (`appraisalBinding === true`) and 自備款 line (`otherCosts > 0`) are exact precedents for the proposed `financial.downPaymentCap` line (pushed only when `capped`, formula last-number = `f(value)`). No signature change needed — the design's §7.3 claim holds. ✔
-
-6. **`App.handleCalculate` calls `resolveLoan` unconditionally and selects `financialForEngine` with a 2-way ternary (program/manual).** `loanInputMode` state is `'program' | 'manual'`; deps array present; `FinancialForm` already receives `appraisalRatioPct`/`onAppraisalRatioChange`. The design's 3-way widening + new `downPaymentWan` state + deps addition is a faithful, minimal extension. ✔
-
-7. **`FinancialForm.tsx` gates are where the design says.** 鑑價比例 block + its note gated `loanInputMode === 'program'` (~line 273); LTV/利率/cap editor block (~line 219) and `loan-resolved-readout` (~line 306) also `=== 'program'`. Existing testids `loan-mode-program`, `loan-mode-manual`, `loan-appraisal-input`, `loan-resolved-readout` confirmed. The design's exact gate change (widen ONLY the 鑑價 block to `program || downPayment`, leave the other two) is precise and correct. ✔
-
-8. **No-NaN proof holds.** `resolveDownPaymentLoan` (§4.2) has no division; every output is a clamp/subtraction of finite `≥ 0` operands. `price=0`, `bankMax=0`, `NaN`/blank/negative/`≥price` 頭期款 all collapse to finite values. Downstream CAGR/annualized already guard `initialInvestment ≤ 0` and negative base with a sentinel (verified in `annualizedReturnOrSentinel`), so even `loanAmount = price` (→ `initialInvestment = 0`) yields a sentinel, not Infinity/NaN. ✔
-
-9. **個人信用 is documented as NOT modeled.** §8 states the tool models 3 of the 4 user-named drivers (成數/鑑價/方案) and explicitly does NOT fabricate a credit model; every bank-max surface carries the honesty caption. Matches the user's own framing in message 11. ✔
-
-## Unverified / Wrong Assumptions
-
-None. Every source-dependent claim in the design was checked against the actual files and found accurate. The design's §15 self-reported fixes (HIGH-1, MEDIUM-1/2, NIT-1/2) are all substantiated by the current source.
+**Reviewer**: fresh design-review subagent (no authoring context)
+**Date**: 2026-10-18
+**Branch/HEAD**: `end-wealth-redesign` @ 57b4b424 (confirmed via `git rev-parse HEAD`)
+**Scope reviewed**: `requirements.md`, `design.md`, `spec-delta.md`; cross-checked against live `src/` to verify every structural claim and oracle.
+**Verdict**: **APPROVED** (0 HIGH, 0 MEDIUM; 1 NIT)
 
 ---
 
-## Blocking-condition checklist (task-mandated)
+## Method
 
-| Blocking condition | Result |
-|---|---|
-| Engine-math change beyond a new way to arrive at `loanAmount` | **Not triggered** — only a pure helper + 3-way selection; `calculator.ts` arithmetic untouched (the sole edit is a conditional display-only breakdown line). |
-| Broken end-wealth identity (loan must thread to BOTH SELL & HOLD) | **Not triggered** — verified both paths derive from `loanAmount` (Verified #4). |
-| Stale/NaN state possible on mode switch | **Not triggered** — independent per-mode state, compute-time selection, full input guards (§4.2, §5). |
-| Bank-max NOT reusing `resolveLoan` ceiling (double logic) | **Not triggered** — consumes `resolvedLoan.loanAmount`; helper takes `bankMax` as param; NFR-3 requires ≥1 unit + 1 component test to derive it from a LIVE `resolveLoan` call (Verified #1). |
-| Missing/wrong over-max notice (must state max X and min down Y = 買價 − X) | **Not triggered** — §6.2 notice + §7.3 engine-sourced line both state X and Y = 買價 − X. |
-| Fabricating a credit-score model | **Not triggered** — §8 documents 個人信用 as NOT modeled (Verified #9). |
-| Unhandled edges (≥price, ≤0, blank, NaN) or any NaN/Infinity | **Not triggered** — §4.4 table + no-division proof (Verified #8). |
-| Default mode not confirmed to preserve numbers to the cent | **Not triggered** — §14/NFR-1: helper runs only in downPayment mode; `downPaymentResolved` undefined otherwise; cap line pushed only when `capped`; strict `toBe` regression. |
+I read the spec fresh, then independently verified each falsifiable claim against source (not the delta's word):
+- Re-derived the amortization oracle with a standalone node script (not the project's code).
+- Re-derived the full SELL/KEEP worked example by hand.
+- Grepped `src/` to confirm every symbol the design says it will reuse/extend actually exists, and that every claimed removal target (inflationRate) actually exists.
+- Inspected `computeLiquidityScore` / `LiquidityResolved` to confirm the F-1 no-signal ambiguity is real and the remediation is feasible.
+- Checked whether the worked-example numbers are binding test oracles or doc-only.
 
-No blocking condition applies.
+---
+
+## Oracle verification (independent)
+
+| Oracle | Design claim | My independent result | Status |
+|--------|--------------|------------------------|--------|
+| remaining @ e=5 (800/2.1%/30y) | 699.05 | 699.05 | ✅ |
+| remaining @ e=10 | 586.94 | 586.94 | ✅ |
+| remainingAtN @ e=15 | 462.4 | 462.43 | ✅ |
+| equityBasis = 買價−L0 | 200 | 1000−800 = 200 | ✅ |
+| SELL end-wealth | 894.8 | tx 56.30 / tax 45.00 / netCash 499.65 / ×1.06^10 = 894.8 | ✅ |
+| KEEP propertyNetAtN (15% illustrative) | 1098.0 | futPrice 1747.1 − futTx 74.6 − futTax 112.1 − remainAtN 462.43 = 1098.0 | ✅ |
+| KEEP end-wealth | 1329.4 | 1098.0 + 231.5(netRent) = 1329.5 (doc pins 1329.4 via full-precision netRent 231.4; display-rounding note present) | ✅ (see NIT-1) |
+| diff KEEP−SELL | +434.6 | +434.7 (same rounding origin) | ✅ |
+
+Binding test assertions in `src/`: only `calculator.test.ts:137-138` pins `699.054`. The SELL/KEEP full-example numbers are **doc-only illustrations**, not test oracles (grep for `1329`/`894.8`/`434.6` in `src/` returns nothing). This matters for severity of NIT-1.
+
+---
+
+## Decision-by-decision
+
+### Decision #1 — imputed rent: not supported, KEEP = RENT-OUT only — **PASS**
+`自住設算租金` / `imputed` appears in req+design **only** as "not supported / not modeled" (req §0, §1.2, FR-F1, §10 #1, §10.1; design §3.1, §9 #1). No self-use/rent toggle, no imputed branch. FR-F1 formula is rent-only. Clean.
+
+### Decision #2 — maintenance 1%/yr on CURRENT value, editable — **PASS**
+FR-F4 = `房屋現值 × 維修%/年`, default **1%/年 基數=今日現值**, editable; design §3.1 shows 1300×1% = 13萬/yr and adds the "example-fixed 2萬 ≠ 1% default" note protecting the §4.1 oracle. Extension point `calculateAnnualHoldingCosts` (calculator.ts:197) exists and is correctly named as the place to add maintenance.
+
+### Decision #3 — rental income tax default-ON, editable — **PASS**
+FR-F8 default **on**, system-prefilled rate/ratio, user can disable/edit; design §3.1 row + §5 matrix row both say "預設開啟". Consistent across req and design.
+
+### Decision #4 — liquidity thirds, no-signal → red, feasibility — **PASS**
+FR-O6b + design §4.2 define same-city thirds (pctl ≥2/3 green / 1/3–2/3 yellow / <1/3 red) with no-signal forced red.
+I verified the **real** ambiguity the design flags: `computeLiquidityScore` (liquidity.ts) returns `1.0` for BOTH `N<=1` (line 102) AND `uniform max===min` (line 106), and `LiquidityResolved` (types/index.ts:271-286) carries `score/discountPct/cityDistrictN/...` but **no counts array and no flag** — so uniform is genuinely indistinguishable from "true-highest-percentile" at the scorecard. The remediation (add `LiquidityResolved.noSignal`, computed where counts are in scope in `resolveLiquidity` / `resolveLiquidityByType.fromCounts`; scorecard reads only the flag) is correct, feasible, and wired into §3.3/§4.2/§5/§8. ties "lower rank" consistent between discount and light. Strong, implementable spec.
+
+### Decision #5 — hard-to-monetize factors omitted; scorecard minimized — **PASS**
+§3.4 = IGNORE (no note/toggle/score); FR-O5 + design §4.2 keep only liquidity light (core) + optional volatility read-only note (trivial-only). 資金彈性/房東心力 explicitly removed with "已移除" marker. FR-F19~F22 deactivated with an explicit numbering note (no renumber). No hard-to-monetize factor sneaks back.
+
+### Decision #6 — N default 5, range 1–30, editable — **PASS**
+§10 #6, §1.1 data-flow ("N 預設5/範圍1-30"), §5 matrix row. High-level AC already used N. Consistent.
+
+### Decision #7 — recommendation = financial winner; red light adds WARNING, not override; NEUTRAL_BAND_WAN kept — **PASS**
+FR-O7/O8 + design §4.3 decision block: main conclusion from end-wealth diff vs `NEUTRAL_BAND_WAN`; liquidity red is annotate-only (explicit no-override), WARNING text specified; non-finite → neutral. `NEUTRAL_BAND_WAN = 10` confirmed at calculator.ts:853, and `decideRecommendation` (line 868) already takes the band. No scorecard/recommendation inconsistency.
+
+### Decision #8 — inflation truly wired via macro CPI, single source, labels fixed — **PASS**
+FR-F16b (req) + design §3.3 wire inflation through macro CPI only. Verified in `predictor.ts`: `resolveGrowthRates(mode,...,macro)` (line 206) reads `macro.cpiGrowthRate`; `beta1*cpiGrowthRate` (line 145, price) and `gamma1*cpiGrowthRate` (line 170, rent) are the real connection points. The design's "single CPI source = MacroAssumptionsEditor.cpiGrowthRate, remove ScenarioForm.inflationRate" is backed by ground truth: `inflationRate` exists as `ScenarioData.inflationRate` (types/index.ts:190), the inert ScenarioForm field (ScenarioForm.tsx:282-283), App default (App.tsx:68), 3 presets (ScenarioForm.tsx:450/463/476), and 4 fixtures (calculator.test.ts x2, loanProgram.test.ts:57, ResultsPanel.correctness.test.tsx x2). The §3.3 cleanup list captures exactly these. §7 FR-T2 inflation exception + label change ("what-if, not informational-only") present; old "僅供參考" label removal specified. Wiring assertions added to §8 (macro changes move end-wealth; manual mode CPI does not touch manual rates). Honest/anti-drift labels retained throughout (FR-T1/T2/T3, FR-FIX-5, design §6).
+
+---
+
+## Anti-pattern sweep (brief's explicit must-not list)
+
+| Risk | Finding |
+|------|---------|
+| Loan contamination | PASS — `totalCashNow` appears only as the bug being removed (req §5 FR-FIX-1, §6 #3; design §2.3). FR-LOAN-4 + design §2.1/§2.3 lock single loan scenario; equityBasis = 買價−L0 single source. |
+| Non-reconciling end-wealths | PASS — SELL identity `=== equityBasis + sellNow.totalReturn` and KEEP V1 identity defined; both derive from one amortization scenario; symbols exist (sellEndWealth l.777, holdEndWealth l.805). |
+| Incomplete connectivity (esp. inflation) | PASS — §5 matrix maps every screen input to outputs; inflation row now "= macro CPI, drives growth", not inert. |
+| Scorecard/recommendation vs #4/#7 | PASS — scorecard minimized to liquidity thirds; recommendation = financial winner, red = annotate-only. |
+| Leftover imputed rent (#1) | PASS — none. |
+| Missing editability 維修/出租所得稅 (#2/#3) | PASS — both editable; 出租所得稅 default-on. |
+| Wrong N default/range (#6) | PASS — 5 / 1–30. |
+| Hard-to-monetize factors returning (#5) | PASS — IGNORE; removed with markers. |
+| Lost honest/anti-drift labels | PASS — retained and strengthened. |
 
 ---
 
 ## Findings
 
-1. **NIT** — §6.3, source `FinancialForm.tsx` line 337. In `program` mode the disabled 貸款金額 field reads `parseFloat(resolved.loanAmount.toFixed(1))`. The design says downPayment mode should show "the derived `loanAmount`" disabled, but does not name the source expression for that field in downPayment mode. Concrete fix: specify it reads `parseFloat(resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount).loanAmount.toFixed(1))` (and the rate field reads `parseFloat(resolved.blendedRate.toFixed(3))`), i.e. the same live helper the `loan-downpayment-readout` uses, so the three surfaces stay single-sourced. Does not block implementation (an implementer following the §7.4 "same helper" rule would arrive here naturally).
+### NIT-1 — Worked-example tax-bracket note is internally self-contradictory (does NOT block)
 
-2. **NIT** — §9 / §7.3: the new `ScenarioData.downPaymentResolved?` field must be populated into `scenarioWithParams` ONLY in downPayment mode (design says so in §7.2's `downPaymentResolved` local, but §7.2's `scenarioWithParams` snippet is elided with "unchanged except it also threads `downPaymentResolved`"). Concrete fix: in `handleCalculate`, add `downPaymentResolved` to the `scenarioWithParams` object literal (value = the `downPaymentResolved` local, which is `undefined` outside downPayment mode). Pinned implicitly by AC-10/T-DP10 (absent in default mode), so low risk.
+**Where**: design.md §4.1 "房地合一稅率備註 (NIT-2)".
 
-3. **NIT** — §4.3 rate simplification (blended rate slightly over-states cost for a sub-cap loan below a blended `bankMax`). The design documents this as an intentional conservative simplification and justifies rejecting the alternative (would duplicate blend math, violating §2). Acceptable as designed; no change required. Flagged only so the implementer preserves the §7.3 breakdown note that discloses it.
+**Problem**: The note says the pinned KEEP headline (1098.0 → **1329.4**) is derived with an **illustrative 15%** rate, then also asserts "headline oracle 由引擎全精度計算" and "此備註不改變任何 pinned oracle." These cannot both hold: the **real engine** at 15 holding-years uses the `overTenYears = 0.10` bracket (calculator.ts:96, confirmed). With 10% the engine produces propertyNetAtN **1135.3** → KEEP **1366.8** → diff **+472.0**, not 1098.0 / 1329.4 / +434.6. So the pinned KEEP number is the 15%-illustrative result, **not** what a full-precision engine run yields. An implementer who writes a test pinning `KEEP === 1329.4` "from the engine" per this sentence would get a failing/contradictory expectation.
+
+**Why only NIT**: (a) These full-example numbers are **doc-only** — the sole binding oracle in `src/` is `699.054`; (b) the note already tells implementers to use the engine's actual bracket (10% @ 15y); (c) no locked decision, reconciliation, or contamination guard depends on the 15% value — the engine still reconciles with itself under either bracket. The defect is a confusing sentence, fixable in one line.
+
+**Concrete fix**: Replace the contradictory clause with an unambiguous one, e.g.:
+> "此 worked example 固定採 15% 示意稅率以教學導出 1329.4；**這組 SELL/KEEP/diff 為說明值，非引擎 headline 斷言**。實作與測試一律以引擎 `getCapitalGainsTaxRate(15)=10%` 的全精度輸出為準（此情境下 KEEP 會 ≈1366.8），**不要**以 1329.4 作為引擎斷言 oracle。唯一 binding 攤還 oracle 為 699.054。"
+
+This removes the "headline oracle 由引擎全精度計算 == 1329.4" implication while preserving the illustrative walkthrough and the brief's named reference value.
 
 ---
 
-## Verdict rationale
+## Verified assumptions (checked against source, confirmed TRUE)
+- `calculateRemainingPrincipal(800,2.1,30,5) ≈ 699.05` and e=0→800, e≥term→0, m=0 linear (calculator.ts; test l.137).
+- `getCapitalGainsTaxRate` brackets: 5-10y=15%, >10y=10% (calculator.ts:95-96).
+- `NEUTRAL_BAND_WAN = 10` and `decideRecommendation` take the band (calculator.ts:853/868).
+- Maintenance extension point `calculateAnnualHoldingCosts` exists (l.197); `yearlyNetRentalCF` exists (l.522/541).
+- `resolveGrowthRates` reads `macro.cpiGrowthRate`; β1·CPI (l.145) price, γ1·CPI (l.170) rent — inflation wiring is real.
+- `ScenarioData.inflationRate` and the inert ScenarioForm field + presets + 4 fixtures exist exactly as the removal list states.
+- `computeLiquidityScore` returns 1.0 for both N<=1 and uniform; `LiquidityResolved` has no counts/no flag — F-1 ambiguity is real; `noSignal` remediation is feasible.
+- `sellEndWealth`/`holdEndWealth`/`resolveLiquidity`/`resolveLiquidityByType` all exist (reuse claims valid).
 
-Count of HIGH + MEDIUM findings = 0 ⇒ **APPROVED**. The three findings are NITs (display-wiring precision and one disclosed, justified simplification); none blocks implementation, and none maps to a task blocking condition. The design is internally consistent, grounded in verified source behavior, and unambiguous enough to implement: the bank-max single-source reuse, the load-bearing `min(wantLoan, bankMax)` invariant (correctly NOT assuming `bankMax ≤ price`), the no-NaN guards, the both-paths end-wealth linkage, the honest no-credit-model labeling, and the to-the-cent default-mode preservation are all specified with concrete algorithms, numbered ACs, and a live-`resolveLoan` test requirement that prevents a faked ceiling from passing.
+## Unverified / wrong assumptions
+- **Wrong (minor, documented)**: design §4.1's implication that the engine full-precision KEEP headline equals the pinned 1329.4 — the engine's 10% bracket yields 1366.8. Captured as NIT-1. Not a wrong binding oracle (binding oracle 699.054 is correct).
+- Nothing else unverified: all reuse/removal/wiring claims were checked against `src/`.
+
+---
+
+**Mechanical verdict**: HIGH = 0, MEDIUM = 0 → **APPROVED**. NIT-1 is a recommended one-line clarification for the implementer, not a blocker.

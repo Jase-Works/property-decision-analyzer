@@ -1,659 +1,439 @@
-# 設計文件 — 房產決策分析器重新設計（Property Decision Analyzer Redesign）
+# 房產持有決策分析器 — 設計文件（Design）
 
-**文件版本**：Spec v3（六項鎖定決策 LOCKED；供實作與獨立審核）
-**日期**：2026-10-05（v3 更新：鎖定 D1–D6）
-**對應程式分支**：`end-wealth-redesign`（本 worktree）
-**對應需求**：`requirements.md`（本目錄，v3）
-
-> **v3 變更摘要**：將 v2 Draft §9 的六個 OPEN QUESTION 鎖定為 D1–D6（見各節 **【Dx 鎖定】** 標記）。本次僅更新 spec，**未**改動 app 原始碼；逐項變更對照見 `.agents/tasks/spec-update-changelog.md`。
+**版本**: 2.1.0（MINOR：套用 8 項鎖定決策）
+**對應需求**: `requirements.md` 2.1.0
+**對應分支**: `end-wealth-redesign`（HEAD 57b4b42）
+**治理**: PLANNING 產出，不修改 `src/`。本文件的試算數字已盡量以 read-only node 對照真實引擎公式（`calculateRemainingPrincipal` 等）。
 
 ---
 
-## 0. 設計總綱
+## 0. 設計原則
 
-本次重新設計把 app 的 headline 從「報酬額（totalReturn）比較」升級為 **期末總財富（end-wealth）對稱比較（Option D）**，以根除「房子＋股票 vs 只有房子」的不公平（requirements §6.1）。核心精神：
-
-> 兩條路都從**同一筆起始資金（頭期款）**出發，問**「N 年後各自擁有多少錢」**。這是最可手算、最自然對稱的框架。
-
-保留 `transparency-connectivity` / `design-addendum` 已正確的部分（流動性折價、利息/本金拆分、逐行透明度、macro SSOT、`transaction_year_range` 件數、誠實標示、年化前向視野、NaN sentinel），**替換**被污染的建議邏輯，並**新增**六項鎖定決策（D1–D6）：
-
-| 決策 | 一句話 | 主要編碼位置 |
-|------|--------|--------------|
-| **D1** | HOLD 淨租金慣例：V1（名目，預設）+ V2（再投資），可切換、逐分對帳、對稱性論述 | §1.4、§1.6、§2.2、§8.1 |
-| **D2** | 貸款方案選擇器（4 方案）→ 帶入可編輯的 LTV/利率/額度上限，三者真正驅動模型；真實來源 + 誠實標示 + 適用性限制 | §4.5、§4.6、§6 |
-| **D3** | 6 類 house type（main_use）含定義；停車空間/工業用標 beta | §4.1 |
-| **D4** | 建議門檻 = 絕對金額具名常數 `NEUTRAL_BAND_WAN`（預設 10 萬） | §1.7、§4.4 |
-| **D5** | 型別化流動性件數（main_use/per-district/transaction_year_range；graceful fallback） | §3、§4.2、§4.3 |
-| **D6** | 房地合一稅可抵減成本 = Out of Scope（Phase 2）；保守稅基 + 註記 | §9（backlog）、§5 |
+1. **一個問題、一個已持有房屋貸款情境**：整個引擎只認得「一筆原始貸款 → 今日剩餘」，SELL 與 KEEP 共用它。
+2. **期末財富（end-wealth）為對稱比較基準**：兩路都是「同一筆權益 N 年後值多少錢」。
+3. **每個數字可手算（engine-sourced、anti-drift）**：顯示公式字串由引擎 local 內插，不另行重算。
+4. **誠實分層**：MCP 真實 / 使用者假設 / 手調 what-if / 占位值，各有標籤。
+5. **fail-closed / fail-toward-no-penalty**：資料不足時不懲罰、不丟錯。
 
 ---
 
-## 1. 目標架構：期末總財富引擎
+## 1. 架構總覽
 
-### 1.1 核心概念與不變量
-
-定義共同起始資金：
+### 1.1 資料流（重新設計後）
 
 ```
-initialInvestment（頭期款）= purchasePrice − loanAmount
+使用者輸入
+  ├─ 原始購屋結構（成屋：買價、自備款、原始銀行貸款、成數、鑑價｜預售屋：買價、頭期款、自備款、原始銀行貸款、成數、鑑價）
+  ├─ 貸款條件（利率、年限、已持有年數/購入日期）
+  ├─ KEEP 因子（出租租金、空置、管理費、維修%=1%現值、房屋稅、地價稅、保險、出租所得稅=預設開）
+  ├─ 情境（N 預設5/範圍1-30、房價年增率、租金年增率、股市報酬率、成長率來源 manual/macro、通膨率=macro CPI 單一欄位[真正接線]）
+  └─ 流動性設定（開關、折價上限）
+            │
+            ▼
+   ┌─────────────────────────────────────────────┐
+   │ loanModel: 原始購屋結構 → 今日剩餘貸款          │
+   │   remainingToday = amortize(原貸,利率,年限,已持有)│
+   │   equityBasis   = 買價 − 原貸                   │
+   └─────────────────────────────────────────────┘
+            │  （唯一貸款情境，餵進兩卡）
+            ▼
+   ┌───────────────┐        ┌───────────────┐
+   │ SELL 引擎      │        │ KEEP 引擎      │
+   │ 淨現金→股市複利 │        │ 租金+增值−成本−利息│
+   └───────┬───────┘        └───────┬───────┘
+           ▼                        ▼
+      sellEndWealth            keepEndWealth
+           └──────────┬─────────────┘
+                      ▼
+      ┌─────────────────────────────────┐
+      │ 三層輸出                          │
+      │  1 財務層：期末財富 + 差額         │
+      │  2 風險評分卡：流動性燈號(+可選波動註記)│
+      │  3 綜合建議：財務贏家即建議(紅燈僅加註)│
+      └─────────────────────────────────┘
 ```
 
-兩條路的期末財富都建立在這筆 `initialInvestment` 之上，確保 like-for-like。
+### 1.2 與現有程式碼的對應（重用 vs 改造）
 
-**關鍵恆等式（引擎已驗證）**：
-
-```
-SELL 期末財富 = initialInvestment + sellNow.totalReturn
-HOLD 期末財富(V1) = initialInvestment + holdAndRent.totalReturn
-```
-
-亦即：**期末財富框架並不需要推翻既有 totalReturn 的算術**，而是（a）把 headline 從「totalReturn」改為「initialInvestment + totalReturn」＝期末財富；（b）**修正建議與年化，使兩邊對稱**；（c）**D1**：明確提供並標示 HOLD 側現金流慣例（V1/V2）。這讓重構集中、低風險、可用既有 oracle 回歸測試守住。
-
-### 1.2 新增／重構函數
-
-於 `src/utils/calculator.ts`：
-
-```ts
-/** 期末財富結果（新增；兩路徑共用結構） */
-export interface EndWealthResult {
-  endWealth: number;          // N 年後總財富（萬元）
-  initialInvestment: number;  // 共同起始資金（頭期款）
-  cagr: number;               // 期末財富對初始的 N 年 CAGR（%）；sentinel → NaN
-  breakdown: CardBreakdown;   // 逐行明細（engine-sourced）
-}
-
-/** HOLD 側淨租金慣例（D1） */
-export type IdleCashConvention = 'nominal' | 'reinvest'; // V1 | V2；預設 'nominal'
-
-/** SELL 路徑期末財富（新增） */
-export function sellEndWealth(
-  sellNow: SellNowResult,
-  stockReturnRate: number,   // scenario.alternativeInvestmentReturn
-  years: number,
-): EndWealthResult;
-
-/** HOLD 路徑期末財富（新增；D1：慣例參數可切換，預設 V1） */
-export function holdEndWealth(
-  holdAndRent: HoldAndRentResult,
-  idleCashConvention: IdleCashConvention,   // D1 鎖定：預設 'nominal'(V1)
-  stockReturnRate: number,
-  years: number,
-  yearlyNetRentalCF?: number[],             // D1 — V2 需逐年淨租金現金流
-): EndWealthResult;
-
-/** 建議（重構；D4：絕對金額門檻） */
-export function decideRecommendation(
-  sellEW: EndWealthResult,
-  holdEW: EndWealthResult,
-  neutralBandWan: number,    // D4 鎖定：具名常數 NEUTRAL_BAND_WAN，預設 10（萬）
-): 'sell' | 'hold' | 'neutral';
-```
-
-`calculateAnalysis` 改為：先算 `sellNow` / `holdAndRent`（維持既有逐行），再包成 `sellEndWealth` / `holdEndWealth`（帶入 D1 慣例），最後 `decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)`（D4）。
-
-### 1.3 SELL 期末財富公式
-
-```
-netProceeds   = estimatedSellingPrice − transactionCosts − remainingLoan − capitalGainsTax
-SELL_endWealth = netProceeds × (1 + stockReturnRate/100)^N
-SELL_cagr      = (SELL_endWealth / initialInvestment)^(1/N) − 1     // 無法定義 → NaN sentinel
-```
-
-> `estimatedSellingPrice` 已含流動性折價（毛價 × discountFactor），折價在成本與稅之前（§3，沿用既有）。股市複利是 SELL 路徑的**本質**（賣掉的錢必然去某處），不是外加項。
-
-### 1.4 HOLD 期末財富公式（D1 — 慣例 V1，預設）
-
-```
-propertyNetAtN = futureSellingPrice − futureTransactionCosts − futureCapitalGainsTax − remainingLoanAtN
-netRentalCF    = totalRentalIncome − totalHoldingCosts − totalInterestPaid   // 持有期間淨租金現金流（名目加總）
-HOLD_endWealth_V1 = propertyNetAtN + netRentalCF                              // 慣例 V1：名目加總
-HOLD_cagr_V1   = (HOLD_endWealth_V1 / initialInvestment)^(1/N) − 1
-```
-
-> 說明：`futureSellingPrice` = 今日售價 ×(1+房價年增率)^N × discountFactor（HOLD 情境套成長，沿用既有）。本金償還**不**計入報酬，而是透過「清償 remainingLoanAtN」反映在 propertyNetAtN（本金已轉為資產）。
->
-> **V1 的誠實標示**（AC-002.7）：卡片「如何計算」須寫明「持有期間淨租金以名目加總，未假設再投資（V1）；若欲與 SELL 的閒置現金對稱，見設定『淨租金再投資（V2）』」。
-
-### 1.5 HOLD 期末財富公式（D1 — 慣例 V2，可切換選項）
-
-**【D1 鎖定】** V2 將持有期間**每一年**的淨租金現金流各自以股市報酬率複利到第 N 年末（逐年現金流各自複利，非集中近似）：
-
-```
-# 逐年淨租金現金流（第 y 年，y = 1..N）
-netRentalCF_y = effectiveRent_y − annualHoldingCost − interest_y
-# （interest_y 為第 y 年利息，由攤還表逐年本金差推得。）
-#
-# ⚠️ 「等額年金近似」(netRentalCF_y ≈ netRentalCF_total / N) 僅能作為開發過程中的過渡暫態、
-#    且必須在 UI 明確標示「近似」；它【不是】AC-002.3 的可合併/可交付狀態。
-#    合併與交付的最終實作【必須】使用攤還表導出的 yearlyNetRentalCF[]（逐年現金流各自複利），
-#    不得以等額年金近似作為 shipped state（NIT-2）。
-
-# 每一年現金流複利到第 N 年末（期末，年底現金流 → 複利 N−y 年）
-reinvestedRentalCF = Σ_{y=1..N} netRentalCF_y × (1 + stockReturnRate/100)^(N − y)
-
-HOLD_endWealth_V2 = propertyNetAtN + reinvestedRentalCF
-HOLD_cagr_V2  = (HOLD_endWealth_V2 / initialInvestment)^(1/N) − 1
-```
-
-> **對稱性**：V2 下，SELL 的淨變現與 HOLD 的淨租金**都**以股市報酬率複利，兩邊閒置現金待遇一致 → 嚴格對稱。代價：多一層「HOLD 淨租金也投股市」假設、較難手算（故非預設）。
-> **符號處理**：若某年 `netRentalCF_y < 0`（例利息大於租金），該負現金流亦以同一報酬率複利（視為當年需補貼的資金其機會成本），確保與 SELL 側對稱、不偏袒。
-> **逐年化資料**：V2 需引擎提供 `yearlyNetRentalCF[]`（第 1..N 年）。`calculateHoldAndRent` 的租金迴圈已逐年計算有效租金，擴充為同時輸出逐年淨現金流（扣逐年持有成本與逐年利息）；逐年利息由攤還表 `calculateRemainingPrincipal(y-1)→(y)` 的本金差推得。
-
-### 1.6 D1 — V1/V2 的對帳與對稱性論述（鎖定）
-
-**【D1 鎖定】** 兩慣例皆須成立以下性質（AC-002.5、AC-002.6）：
-
-1. **逐分對帳**：卡片可見行逐步加總 == 該慣例 headline（V1：propertyNetAtN + netRentalCF；V2：propertyNetAtN + reinvestedRentalCF），測試以引擎全精度為 oracle，顯示層 1 dp 捨入差異 ≤ 0.1。
-2. **退化一致性**：WHEN stockReturnRate = 0，THEN V2 == V1（複利因子全為 1，Σ netRentalCF_y = netRentalCF_total）。此為 V2 的回歸守門測試。
-3. **對稱性論述（UI 文字）**：
-   - V1：「SELL 全額變現投股市、HOLD 淨租金不投；兩邊**房產本體**仍對稱（皆 initialInvestment + 自身 totalReturn），差別僅在 HOLD 的淨租金未投股市——預設此慣例因最可手算、假設最少。」
-   - V2：「SELL 與 HOLD 的閒置現金都投股市 → 嚴格對稱；代價是多一層假設、較難逐步手算。」
-   - 共同保證：「無論 V1/V2，比較基準都是『同一筆頭期款走這條路、N 年後有多少錢』，不再是舊版『只給 SELL 股市加分、HOLD 完全沒有』的不對稱。」
-
-### 1.7 年化（CAGR）單一前向視野 + 建議門檻（D4）
-
-兩路徑的 CAGR 皆以**同一段未來 N 年**年化（修正 §6.2）：
-
-```
-cagr = (endWealth / initialInvestment)^(1/N) − 1
-```
-
-- `annualizationYears` 一律 = `holdingPeriodYears`（前向 N）；**不得**使用「購入至今」的 `holdingYears`（沉沒期間）。
-- 年化為**次要**資訊（headline 是期末財富）；每個年化旁標「以未來 N 年計」。
-- N < 2 年時顯示「短期年化易放大」提醒（沿用既有）。
-
-**【D4 鎖定】建議門檻（絕對金額）**：
-
-```ts
-/** 建議中性區間（萬元）。|HOLD期末財富 − SELL期末財富| ≤ 此值 → 中性。
- *  預設 10（NT$10 萬）：低於此金額的差異落在模型假設誤差內，視為無顯著差別。
- *  single source of truth；UI 顯示「中性區間 ±10 萬」。 */
-export const NEUTRAL_BAND_WAN = 10;
-
-diff = HOLD_endWealth − SELL_endWealth            // 萬元
-diff >  NEUTRAL_BAND_WAN  → 'hold'
-diff < −NEUTRAL_BAND_WAN  → 'sell'
-|diff| ≤ NEUTRAL_BAND_WAN → 'neutral'
-```
-
-> **為何改絕對金額（取代 v2 的相對 2%）**：使用者的決策關心的是「兩條路差幾萬元」這種可感知的金額，而非相對百分比；相對門檻在期末財富很大時會把「差好幾十萬」仍判為中性，不符直覺。絕對門檻具名、可調、可手算，且與「期末財富（萬元）」同單位。
+| 既有 symbol（檔案） | 重新設計後角色 |
+|---------------------|----------------|
+| `calculateRemainingPrincipal`（calculator.ts） | **重用**，作為 loanModel 攤還核心 |
+| `calculateSellNow` / `calculateHoldAndRent`（calculator.ts） | **改造**：移除 `financial.loanAmount = 新購解析`；改讀 loanModel 的 `remainingToday` 與 `equityBasis` |
+| `sellEndWealth` / `holdEndWealth` / `decideRecommendation`（calculator.ts） | **重用**，作為財務層（第 1 層） |
+| `resolveLoan` / `resolvePresaleFunding`（loanProgram.ts） | **改造語意**：僅用於「記錄原始購屋」預帶原貸金額，不再作為「新購驅動值」 |
+| `resolveGrowthRates`（predictor.ts） | **重用**：SSOT 成長率來源（修 FR-FIX-3） |
+| `resolveLiquidity` / `resolveLiquidityByType`（liquidity.ts） | **重用**：流動性折價 + 評分卡燈號來源 |
+| `App.handleCalculate`（App.tsx） | **改造**：建立 loanModel；加入 recompute-on-change / stale 狀態（FR-FIX-2） |
+| `FinancialForm`（FinancialForm.tsx） | **改造**：成屋/預售屋改為「原始購屋記錄」；月供單一來源（FR-FIX-4）；新增維修%/出租所得稅欄 |
+| `ResultsPanel`（ResultsPanel.tsx） | **擴充**：三層輸出（財務層已有；新增評分卡與綜合建議區塊；新因子逐行明細） |
 
 ---
 
-## 2. 完整 worked example（兩路徑，可手算對帳）
+## 2. 貸款模型：原始購屋 → 今日剩餘貸款（D-LOAN，甲案）
 
-以 msg-8 的實際畫面數字為輸入（已於既有調查文件逐行 reconcile；並以真實引擎複算確認恆等式）：
-
-**輸入**：purchasePrice=1321、loan=1000 → initialInvestment=321；N=5；股市報酬率 alt=5%；房價年增率 −2%；租金年增率 0%；流動性折價 0.5882%。
-
-### 2.1 SELL 路徑（逐行）
-
-| 行 | 公式（代入值） | 結果（萬） |
-|----|----------------|-----------|
-| 預估售價 | 毛價 1321.0 ×(1 − 0.5882%) | 1313.2 |
-| 交易成本 | 1313.2 ×(4%+0.1%) + 3 | 56.8 |
-| 清償貸款 | 1000 貸款攤還 3.6 年後剩餘本金 | 861.9 |
-| 房地合一稅 | max(1313.2 − 1321.0,0)×20% | 0.0 |
-| 淨變現金額 | 1313.2 − 56.8 − 861.9 − 0.0 | **394.5** |
-| **SELL 期末財富** | 淨變現 394.5 ×(1.05)^5 | **503.5** |
-| SELL CAGR | (503.5 / 321.0)^(1/5) − 1 | **9.4%** |
-
-> 檢核：503.5 = initialInvestment 321.0 + sellNow.totalReturn 182.5（= 純獲利 73.5 + 變現投入股市 109.0）。恆等式成立 ✓。
-
-### 2.2 HOLD 路徑（逐行，D1 慣例 V1 預設）
-
-| 行 | 公式（代入值） | 結果（萬） |
-|----|----------------|-----------|
-| 累計租金收入 | Σ 第1..5年有效年租（0%成長、20%空置） | 72.0 |
-| 累計持有成本 | 2.7 ×5 | 13.5 |
-| 累計利息支出 | 累計房貸 − 已還本金 | 113.5 |
-| 淨租金現金流（netRentalCF） | 72.0 − 13.5 − 113.5 | **−55.0** |
-| 預估未來售價 | 1321.0 ×(1−2%)^5 ×(1−0.5882%) | 1187.1 |
-| 未來交易成本 | 1187.1 ×(4%+0.1%) + 3 | 51.7 |
-| 未來房地合一稅 | max(1187.1 − 1321.0,0)×15% | 0.0 |
-| 清償剩餘貸款 | 攤還 3.6+5 年後剩餘本金 | 642.6 |
-| 房產期末淨值（propertyNetAtN） | 1187.1 − 51.7 − 0.0 − 642.6 | **492.8** |
-| **HOLD 期末財富（V1）** | 492.8 + (−55.0) | **437.7** |
-| HOLD CAGR（V1） | (437.7 / 321.0)^(1/5) − 1 | **6.4%** |
-
-> 檢核：437.7 = initialInvestment 321.0 + holdAndRent.totalReturn 116.7。恆等式成立 ✓。
->
-> **逐分對帳說明（顯示捨入）**：headline 437.7 由引擎**全精度**值 `initialInvestment + holdAndRent.totalReturn` 捨入而得，為對帳 oracle（AC-002.5）。表中 `492.8` 與 `−55.0` 為各自 1-dp 顯示值，其直接相加為 492.8 − 55.0 = 437.8，與 headline 437.7 相差 0.1 純屬顯示捨入（全精度 propertyNetAtN + netRentalCF = 437.7xx）。測試一律以引擎全精度為 oracle、顯示層容差 ≤ 0.1（design §1.6 #1），不得以 1-dp 顯示值互減宣稱不對帳。
-
-### 2.2b HOLD 路徑（D1 慣例 V2 示意，同一組輸入）
-
-此例 `netRentalCF_total = −55.0`。下方**僅為手算示意**採等額年金近似 `netRentalCF_y ≈ −11.0/年`（因文件無逐年攤還表資料可手算）；**交付實作不得使用此近似**，須以攤還表導出的 `yearlyNetRentalCF[]` 逐年複利（NIT-2，見 §1.5）。各年以 5% 複利到第 5 年末：
+### 2.1 公式
 
 ```
-reinvestedRentalCF ≈ −11.0 ×[(1.05)^4 + (1.05)^3 + (1.05)^2 + (1.05)^1 + (1.05)^0]
-                   = −11.0 × 5.5256 ≈ −60.8
-HOLD_endWealth_V2 ≈ 492.8 + (−60.8) = 432.0（示意；逐年精確值以引擎為準）
+原貸 L0        = 使用者輸入「銀行貸款(當初)」（可由 成數×鑑價 預帶、可編輯）
+remainingToday = calculateRemainingPrincipal(L0, 利率 r, 年限 term, 已持有 e)
+             = L0 × [ (1+m)^(term·12) − (1+m)^(e·12) ] / [ (1+m)^(term·12) − 1 ]，m = r/100/12
+equityBasis    = 買價(當初) − L0          ← 已持有房屋權益（＝當初實付頭期款）
+remainingAtN   = calculateRemainingPrincipal(L0, r, term, e + N)   ← KEEP N 年後剩餘
 ```
 
-> V2 下負淨租金亦以機會成本率放大，HOLD 期末略低於 V1（因本例淨租金為負）；此為對稱待遇的正確結果（HOLD 每年要補貼的資金，其機會成本與 SELL 的股市報酬同率計算）。退化測試：alt=0 時 V2 == V1 == 437.7。
+- SELL 清償貸款 = `remainingToday`；KEEP N 年後清償 = `remainingAtN`。
+- **兩卡 `initialInvestment = equityBasis`**（同一值，修掉污染）。
+- 成屋/預售屋切換只影響「怎麼預帶 L0 與呈現原始資金結構」，不影響攤還與 equityBasis。
 
-### 2.3 建議（D4 修正後，絕對金額門檻）
+> **equityBasis single source of truth（定案，消除 oracle 歧義）**：
+> `equityBasis = 買價(當初) − L0`（原始銀行貸款）是**唯一**驅動兩卡初始投入與期末財富/CAGR 的權益量；oracle（200 萬）依此。
+> - 使用者輸入的「自備款(當初)」/「頭期款」為 **呈現/對帳用**，**不**參與 equityBasis 計算（即使使用者輸入值 ≠ 買價−L0，計算仍以 買價−L0 為準）。
+> - **一致性檢查（誠實提示，不改計算）**：
+>   - 成屋：若 `|買價 − (自備款 + L0)| > ε`（ε=0.5 萬）→ 在原始資金結構明細行顯示誠實提示「輸入的自備款與（買價 − 銀行貸款）不符，試算以 買價 − 銀行貸款 為權益基礎」。
+>   - 預售屋：若 `|買價 − (頭期款 + 自備款 + L0)| > ε` → 同樣顯示誠實提示。
+>   - 提示**只標示、不覆寫** equityBasis（避免使用者少打一位數就污染 oracle 關鍵量）。
+> - 理由：equityBasis 若隨「使用者自行輸入的自備款」浮動，兩卡初始投入會與攤還母數脫鉤，重現本次要消滅的「不可對帳期末財富」bug 類型。固定 single source 可保證 SELL/KEEP 恆等式成立。
 
-```
-# V1
-diff = HOLD 437.7 − SELL 503.5 = −65.8（萬）
-−65.8 < −NEUTRAL_BAND_WAN(−10) → 建議「賣」
-```
+### 2.2 Worked example（已以 read-only node 對照 `calculateRemainingPrincipal` 驗證）
 
-**此例結論：建議「賣」**（SELL 期末財富 503.5 > HOLD 437.7，差 65.8 萬，遠超中性區間 ±10 萬）。
+輸入：買價 1000 萬、原貸 L0 = 800 萬、利率 2.1%、年限 30 年。
 
-### 2.4 三種框架對照（示範「不再不公平翻轉」）
+| 已持有 e | 今日剩餘本金 remainingToday |
+|----------|----------------------------|
+| 0 年 | 800.00 萬 |
+| 5 年 | **699.05 萬** |
+| 10 年 | 586.94 萬 |
 
-以 msg-8 同一組輸入，三種框架的建議：
+- 月供 = 29,971 元/月。
+- equityBasis = 1000 − 800 = **200 萬**（原始頭期款，即兩卡初始投入）。
 
-| 框架 | SELL 側 | HOLD 側 | 建議 |
-|------|---------|---------|------|
-| **現況（偏誤）**：含股市 SELL totalReturn vs 純房產 HOLD totalReturn | 182.5 | 116.7 | 賣 |
-| **純房產（Option A）**：SELL 純獲利 vs HOLD totalReturn | 73.5 | 116.7 | 持有（翻轉！） |
-| **本設計（Option D 期末財富 V1）**：SELL 期末財富 vs HOLD 期末財富 | 503.5 | 437.7 | 賣（diff 65.8 > 10） |
+> 注意：task brief 的例子「買價1000/原貸800/利率2.1%/年限30/已持有5年」→ remaining ≈ **699.05 萬**（非更低值），因 2.1% 低利率下前 5 年本金償還有限。
 
-**關鍵說明**：此例在房價 **−2%（悲觀）** 下，期末財富框架給「賣」——這是**公平且正確**的，因為續抱一間逐年跌價的房子、淨租金又為負，期末財富確實低於賣掉投股市。「現況偏誤」之所以是 bug，不在於結論剛好相同，而在於**比較基準不對稱**；期末財富框架讓兩邊都「initialInvestment + 自身 totalReturn」，基準一致。
+### 2.3 污染修復證明
 
-**正成長情境下的對照（第二個 worked scenario，方向性）**：改房價 **+3%**、租金 **+1%**（其餘輸入同 msg-8），SELL 期末財富不變（503.5，SELL 用今日售價、不套成長率）；HOLD 側未來售價隨 +3% 成長 → `futureSellingPrice = 1321.0 ×(1.03)^5 ×(1−0.5882%) ≈ 1522.4`，扣未來交易成本/房地合一稅（15%）/清償剩餘貸款後 `propertyNetAtN` 大幅上升，加上 +1% 租金使 netRentalCF 改善，HOLD 期末財富明顯高於 SELL。
-> **具體數值以引擎全精度為準**（HOLD 期末財富取決於攤還表與逐年租金的引擎內部值，此處不手工 pin 單一精確值以免 false precision）；但方向明確：`diff = HOLD − SELL` 為**顯著正值（遠大於中性區間 +10 萬）** → **建議「持有」**。此時三種框架一致指向持有，無翻轉。
->
-> **兩個 worked scenario 的對照（gate 要求）**：§2.1–§2.3 的 **−2% 房價** 情境給「賣」（逐行手算對帳到 cent）；本 **+3% 房價 / +1% 租金** 情境給「持有」（方向性，精確值由引擎 oracle 覆蓋，見 §8.1「建議無不公平翻轉」掃描測試 {−2,0,1,2,3,5}%）。兩情境方向正確即證明「無不公平翻轉」。
+- 舊路徑：`financial.loanAmount = resolveLoan(買價 − 頭期款).loanAmount`，預售頭期款直接改寫兩卡的清償貸款與 `initialInvestment = 買價 − loanAmount`（= 預售 totalCashNow 721）。
+- 新路徑：兩卡只讀 loanModel 的 `remainingToday`／`remainingAtN`／`equityBasis`，三者**只由原始購屋結構（L0、r、term、e）決定**。預售「頭期款」只進入「原始資金結構呈現」，**不**進入攤還母數、**不**改寫 equityBasis。
+- 因此改任何新購式輸入都不可能移動兩卡的清償貸款／初始投入 → 污染路徑在結構上消失（對應 FR-FIX-1、investigation #1/#3）。
+
+### 2.4 邊界守衛（無 NaN/Infinity）
+- `L0 ≤ 0` 或 `term ≤ 0` → remaining = 0。
+- `e ≥ term` → remaining = 0（已清償）。
+- `m = 0`（零利率）→ 線性攤還 `L0 × (1 − elapsedMonths/totalMonths)`。
+- `equityBasis` 可為負（原貸 > 買價，罕見）→ 年化/CAGR sentinel 守衛回 `—`（NFR-3）。
 
 ---
 
-## 3. 流動性折價（沿用，不重寫算術；D5 擴充型別化）
-
-沿用 `src/utils/liquidity.ts` 既有、已驗證的設計：
-
-- `computeLiquidityScore`：同城同年各區成交件數的百分位（0..1）；ties 取較低 rank；資料不足 → null 或 1.0（fail toward no penalty）。
-- `discountPctFromScore`：線性反向映射 `discountPct = min + (max−min)×(1−score)`；係數具名（`LIQUIDITY_DISCOUNT`）、可覆寫、可歸零。
-- 折價套用於**毛售價**、在成本與稅之前（SELL `estimatedSellingPrice`、HOLD `futureSellingPrice` 皆成長後再折價）。
-- `discountFactor` 透過 `scenario.liquidity` thread 進引擎，SELL／HOLD／損益兩平／圖表共用同一值（SSOT）。
-
-**【D5 鎖定】房屋類型型別化**：流動性分數的「成交件數」來源，由「全區（不分類型）」擴充為「依選定 `main_use` 的型別化件數」（§4.2、§4.3）。**折價算術不變**，只是餵入的 counts 來源帶上 `main_use`；型別化失敗則回退不分類型件數並明確標示（AC-006.6）。
-
----
-
-## 4. 房屋類型 + 貸款方案模型
-
-### 4.1 房屋類型資料模型（D3：enum + 定義 + beta）
-
-**【D3 鎖定】** 於 `src/types/index.ts` 新增（與既有 `PropertyType='presale'|'new'|'existing'|'old'` 併存；語意不同：`PropertyType`=屋齡/新舊，`HouseUseType`=使用用途/`main_use`）：
-
-```ts
-/** 房屋使用類型（對應 FUNRAISE main_use） */
-export type HouseUseType =
-  | '住家用' | '一般事務所' | '辦公用' | '商業用' | '工業用' | '停車空間';
-
-export interface HouseTypeProfile {
-  type: HouseUseType;
-  definition: string;        // UI 顯示的定義／說明（見 requirements AC-004.1）
-  isBeta: boolean;           // D3：停車空間 / 工業用 = true（「資料較少，僅供參考」）
-  isSelfUseOnly: boolean;    // 一般視為自用住宅（供 D2 方案適用性判定）；住家用/一般事務所=true
-}
-```
-
-6 類定義／beta 旗標見 requirements AC-004.1；**停車空間、工業用 `isBeta=true`**（AC-004.6）。
-
-### 4.2 MCP 查詢設計（型別化件數與價格；D5）
-
-於 `src/utils/mcpClient.ts` 擴充。本節把 D3/D5 的「以 `main_use` 驅動」具體化到**工具參數名、enum 對映、per-district 列舉迴圈、呼叫次數與 memo**，避免實作者誤建單次呼叫版（會靜默退化成 null/1.0 fail-open，使 D5 看似連通實則失效）。
-
-#### 4.2.1 `searchActualSales` 的 `main_use` 參數合約（Finding 2）
-
-既有 `searchActualSales(city, district, { propertyType })` 只送 `property_type`（預設 `'住宅'`），**從不送 `main_use`**。D3/D5 擴充其簽章（**擴充既有方法，不新增平行方法**，以免兩套查詢行為漂移）：
-
-```ts
-// src/utils/mcpClient.ts（擴充既有簽章）
-async searchActualSales(
-  city: string,
-  district: string,
-  options?: {
-    mainUse?: HouseUseType;      // D3/D5 新增；提供時以 main_use 驅動
-    propertyType?: string;       // 既有；僅在未提供 mainUse 時沿用（預設 '住宅'）
-    minArea?: number;
-    maxArea?: number;
-    months?: number;
-    rocYear?: number;            // 提供時改用 transaction_year_range（見 4.2.3）
-  }
-): Promise<ActualSalesResult>
-```
-
-送出 arguments 的規則（鎖定）：
-
-- **WHEN `options.mainUse` 有值**：送 `main_use: <value>`，且**省略 `property_type`**（兩者互斥，避免工具端以 property_type 蓋過 main_use）。
-- **WHEN `options.mainUse` 未提供**：維持既有行為，送 `property_type: options.propertyType ?? '住宅'`（向後相容，`fetchMarketData` 等既有呼叫不受影響）。
-- **一律不送 `building_type`**（辦公/商辦用 `building_type` 會拿到誤導的 0 筆，見本節 ⚠️）。
-- **年份基準參數互斥規則（MEDIUM-2，鎖定）**：
-  - **WHEN `options.rocYear` 有值**：送 `transaction_year_range: rocToTransactionYearRange(rocYear)`，且**省略 `months`**（兩者互斥，`transaction_year_range` 優先）。理由：`months`（最近 N 個月）與 `transaction_year_range`（成交年範圍）是兩套不同的時間篩選，同時送出會讓工具端雙重篩選或忽略其一，造成「件數年份基準不明」——正是 AC-004.3 要防的成交年 vs 建物完工年／月數混用 bug。既有 `searchActualSales` body 目前送 `months: options?.months || 12`（`src/utils/mcpClient.ts:231`），擴充後須改為：`rocYear` 有值則送 `transaction_year_range` 並**不送** `months`。
-  - **WHEN `options.rocYear` 未提供**：維持既有 `months: options?.months ?? 12` 行為（向後相容）。
-  - 此規則同時適用 §4.2.2 的單一區型別化價格路徑與 §4.2.3 的 per-district 件數路徑（兩者都以 `{ mainUse, rocYear }` 呼叫）。§8.2 以 mock 斷言固定：**`rocYear` 有值時送出 args 含 `transaction_year_range` 且不含 `months`**。
-
-**HouseUseType → `main_use` 字串對映（verbatim，6 值）**：`HouseUseType` 的 6 個 enum 值**即**送往工具的 `main_use` 字串，逐字相同、不做任何轉換：
-
-| HouseUseType（enum 值） | 送出的 `main_use` 字串 |
-|-------------------------|------------------------|
-| `'住家用'` | `住家用` |
-| `'一般事務所'` | `一般事務所` |
-| `'辦公用'` | `辦公用` |
-| `'商業用'` | `商業用` |
-| `'工業用'` | `工業用` |
-| `'停車空間'` | `停車空間` |
-
-> **參數名查證狀態（誠實標示）**：上述 `main_use` 參數名與 6 個接受值係依 FUNRAISE 工具說明採用；**實作第一步必須先 `client.listTools()` / `tools/list` 探測 `search_actual_sales` 的 input schema 確認參數名**（可能為 `main_use`）。WHEN schema 探測顯示參數名或接受值與此處不符，THEN 以 schema 為準並更新本表，**不得**硬寫一個未經探測的名稱（錯誤參數名會回傳誤導的 0 筆，正是本設計要防的 `building_type` 陷阱）。此點於 §8.2 以 mock 斷言「送出 args 含 `main_use`、不含 `building_type`」固定。
-
-#### 4.2.2 型別化價格基準（供 `resolveExpectedSellingPrice` mcp 分支）
-
-以 `searchActualSales(city, district, { mainUse, rocYear })` 取該類型 `averagePrice`／`medianPrice`，作為「區域價格基準」。單一區、單次呼叫即可（價格基準只需選定區自身）。
-
-#### 4.2.3 型別化流動性件數：per-district 列舉迴圈（Finding 1，D5 核心）
-
-`computeLiquidityScore(selectedCount, counts[])` 需要**全城每一區**的該類型件數才能算百分位，但 `search_actual_sales` **一次只回一區**（`ActualSalesResult.transactionCount`），且既有城市級 `aggregate_sales_by_district` **不支援 `main_use`**。因此 D5 必須新增一個**列舉全城各區、逐區查詢、組裝 counts map** 的函數：
-
-```ts
-// src/utils/mcpClient.ts（新增；型別化版的 fetchDistrictCounts）
-/**
- * 取得全城各區「該 main_use 的成交件數」map（district → transaction_count），供型別化流動性排名。
- * 區清單來源：src/data/taiwan-cities.ts 的 getDistrictsByCity(city)，回傳 CityData.districts（string[]）。
- */
-export async function fetchDistrictCountsByType(
-  configId: string,
-  city: string,
-  rocYear: number,
-  mainUse: HouseUseType,
-): Promise<Record<string, number> | null>
-```
-
-鎖定行為：
-
-1. **區清單列舉來源**：以 `getDistrictsByCity(city): string[]`（`src/data/taiwan-cities.ts:102`，回傳 `CityData.districts`；`CityData` 定義於 `src/types/index.ts:256`，`districts: string[]` 於 `:258`）取得該城市各區清單。查無該城市 → `getDistrictsByCity` 回傳空陣列 `[]` → 本函數回傳 `null`（下游 fallback）。
-2. **逐區查詢**：對每一區發 `searchActualSales(city, district, { mainUse, rocYear })`（內部送 `main_use` + `transaction_year_range`，見 §4.2.1 / 下方第 4 點）。
-3. **有界併發**：以小型併發池（例：一次至多 5 區的 `Promise` 批次，或 `Promise.allSettled` + chunk）避免一次打爆 proxy；**預期呼叫次數 = 該城市的區數**（如台北市 12 次、新北市 29 次），故**強烈依賴 memo**（第 5 點）讓重複 render 零成本。
-4. **件數年份**：每筆查詢一律帶 `transaction_year_range`（由具名 helper `rocToTransactionYearRange(rocYear)` 建立），**NEVER** `year_range`（建物完工年）——結構上杜絕 2.7× 混用 bug（AC-004.3）。
-5. **memo**：沿用 `fetchDistrictCounts` 的 in-memory memo 機制，但 **key 擴充為 `configId|city|rocYear|main_use`**（AC-006.6，避免跨類型污染）；只快取成功結果，失敗不快取以便重試。
-6. **逐區失敗處理（graceful，不污染排名）**：某區查詢失敗（網路/MCP 錯誤）→ **省略該區（不計入 counts map），不以 0 代入**（0 會被誤判為「該區該類型零成交」而壓低百分位）。
-7. **可用性門檻 → fallback**：WHEN 成功解析的區數 `< 2`（無法形成有意義的百分位）→ 回傳 `null`；呼叫端據此**回退不分類型的 `fetchDistrictCounts`** 並掛「以不分類型件數估算」標示（AC-006.6）。
-8. **graceful 整體**：任何階段的例外一律收斂為 `null`、不丟錯、不 block UI（沿用既有 `fetchDistrictCounts` pattern）。
-
-> ⚠️ 依 MCP 工具說明：查辦公室/商辦須用 `main_use`（辦公用／一般事務所／商業用），不可只用 `building_type`（會拿到誤導的 0 筆）。本設計一律以 `main_use` 驅動型別化查詢，且在 §8.2 以 mock 斷言固定。
-
-### 4.3 房屋類型 → 流動性分數（D5）
-
-型別化件數經 §4.2.3 的 `fetchDistrictCountsByType` 組裝為全城各區 map 後，餵入既有 `computeLiquidityScore`（算術不變）：
-
-```ts
-// resolveLiquidity 的型別化路徑（概念示意；折價算術與 §3 完全相同）
-const countsByType = await fetchDistrictCountsByType(configId, city, rocYear, mainUse);
-if (countsByType && Object.keys(countsByType).length >= 2) {
-  const selectedCount = countsByType[selectedDistrict] ?? null;   // 選定區不在 map → null（不猜測）
-  const score = computeLiquidityScore(selectedCount, Object.values(countsByType));
-  // → discountPctFromScore(score, settings) → discountFactor（標示：依 {type} 件數）
-} else {
-  // 型別化不可得 → 回退不分類型 fetchDistrictCounts（city-wide aggregate），
-  // 掛「流動性以不分類型件數估算」標示（AC-006.6）
-}
-```
-
-型別化後，「脫手難易度」反映**該類型**的市場熱度（例：商業用件數通常遠少於住家用 → 分數低 → 折價高 → 誠實呈現「較難脫手」）。`computeLiquidityScore` 的既有邊界（`selectedCount=null → null`、`N≤1 → 1.0`、uniform → 1.0）不變；型別化只改變餵入的 counts 來源，不改折價公式。
-
-### 4.4 建議門檻常數（D4）
-
-見 §1.7：`NEUTRAL_BAND_WAN = 10`（萬），具名、single source of truth、UI 顯示「中性區間 ±10 萬」、文件化理由。
-
-### 4.5 貸款方案模型（D2：方案 → 三個可編輯參數）
-
-**【D2 鎖定】** 於 `src/types/index.ts` 新增，於 `src/utils/` 新增具名常數表（single source of truth；非魔術數字）：
-
-```ts
-/** 貸款方案（D2） */
-export type LoanProgram = '一般貸款' | '新青安' | '軍公教築巢' | '自購住宅利息補貼';
-
-export interface LoanProgramProfile {
-  program: LoanProgram;
-  source: string;              // 來源機關（誠實標示）
-  defaultLtvPct: number;       // 貸款成數預設（可編輯）
-  defaultRatePct: number;      // 利率預設（可編輯）
-  loanCapWan: number;          // 額度上限（萬元；可編輯；Infinity → 無上限）
-  verified: boolean;           // true=可由官方來源查證；false=「待確認佔位值」
-  selfUseOnly: boolean;        // 是否一般限自用住宅（適用性限制 AC-005.7）
-  note: string;                // UI 誠實標籤
-}
-```
-
-**提案預設值表（D2 鎖定；查證於 2026-10，見 requirements §5.2）**：
-
-```ts
-export const LOAN_PROGRAM_PROFILES: Record<LoanProgram, LoanProgramProfile> = {
-  '一般貸款': {
-    source: '市場經驗值', defaultLtvPct: 70, defaultRatePct: 2.2, loanCapWan: Infinity,
-    verified: false, selfUseOnly: false,
-    note: '一般商業房貸，市場經驗值，以實際銀行核貸為準',
-  },
-  '新青安': {
-    source: '財政部（自112/8/1）', defaultLtvPct: 80, defaultRatePct: 1.775, loanCapWan: 1000,
-    verified: true, selfUseOnly: true,
-    note: '財政部新青安：額度上限1,000萬、年限40年、寬限5年、補貼後最低約1.775%（補貼至115/7/31）；1,000萬為優惠適用上限非保證核貸，以實際銀行核貸為準',
-  },
-  '軍公教築巢': {
-    source: '銓敘部／台灣銀行承辦', defaultLtvPct: 85, defaultRatePct: 2.185, loanCapWan: 500,
-    // defaultRatePct 2.185 = 台灣銀行公告區間「2.06%~2.185% 起」之上緣「起」值，非確認之當期利率；verified:false 即因當期確切利率/額度未經官方逐項查證（NIT-1）。
-    verified: false, selfUseOnly: true,
-    note: '全國公教員工房屋貸款（築巢優利貸）台灣銀行承辦、成數最高約8.5成、利率約2.06%~2.185%起（預設值 2.185% 取區間「起」上緣，非確認當期值）；最新一期確切額度上限/年限/加碼為【待確認佔位值，以實際銀行/官方公告為準】',
-  },
-  '自購住宅利息補貼': {
-    source: '內政部住宅補貼', defaultLtvPct: 80, defaultRatePct: 1.9, loanCapWan: 250,
-    verified: false, selfUseOnly: true,
-    note: '內政部自購住宅貸款利息補貼：依郵政儲金二年期定儲機動利率計息、政府補貼減碼；確切額度上限/補貼減碼/地區級距為【待確認佔位值，以實際公告為準】',
-  },
-};
-```
-
-- **可查證者**（新青安、築巢部分要點）：`verified` 標 true 的欄位附來源；仍提醒「以實際核貸為準」。
-- **待確認者**：`軍公教築巢` 最新一期細節、`自購住宅利息補貼` 全部數字、額度上限隨政策變動值 → UI 掛「待確認佔位值，以實際銀行／官方公告為準」旗標（AC-005.6），**不得虛構**。
-- 所有值使用者可覆寫（UI slider/input）。
-
-### 4.6 貸款方案 → 模型連動（D2：三參數真正驅動）
-
-**【D2 鎖定】** 連動鏈（AC-005.3~AC-005.5）：
-
-```
-# 1. LTV + 額度上限 → loanAmount（含混合貸款）
-baseLoanable = purchasePrice × LTV%/100
-if baseLoanable ≤ loanCapWan:
-    loanAmount = baseLoanable
-    blendedRate = program.ratePct
-else:
-    # 超出額度上限部分以「一般貸款」補足（混合）
-    capPart       = loanCapWan                       # 以方案利率
-    excessWanted  = baseLoanable − loanCapWan
-    excessLoanable= min(excessWanted, purchasePrice × 一般LTV%/100 − loanCapWan, excessWanted)
-    excessPart    = max(0, excessLoanable)           # 以一般利率
-    loanAmount    = capPart + excessPart
-    # 加權利率（供月供/利息計算；以本金加權）
-    blendedRate   = (capPart × program.ratePct + excessPart × 一般ratePct) / loanAmount
-
-# 2. loanAmount → initialInvestment → 兩路徑期末財富（AC-005.3）
-initialInvestment = purchasePrice − loanAmount
-#   → SELL：清償貸款(remainingLoan)、netProceeds、SELL_endWealth 連動
-#   → HOLD：剩餘貸款、propertyNetAtN、HOLD_endWealth 連動
-
-# 3. 利率(blendedRate) → 月供/剩餘本金/累計利息 → HOLD（AC-005.4）
-monthlyPayment = calculateMonthlyPayment(loanAmount, blendedRate, loanTerm)
-#   → totalInterestPaid → HOLD netRentalCF / totalReturn / endWealth 連動
-#   → SELL remainingLoan 亦隨 blendedRate 連動
-```
-
-- **適用性限制（AC-005.7）**：`selectedProgram.selfUseOnly && !houseTypeProfile.isSelfUseOnly`（例：新青安 + 商業用/工業用/停車空間）→ UI 顯示「此優惠一般限自用住宅，[類型] 通常不適用」，並**自動回退為「一般貸款」參數**（LTV/利率/額度上限）。住家用、一般事務所視為自用（`isSelfUseOnly=true`），其餘視為非自用。
-- **誠實標示**：見 §4.5 note 欄；`verified=false` 之值掛「待確認佔位值」。
-
-### 4.7 房屋類型 → 價格基準
-
-預估售價 precedence（沿用 `resolveExpectedSellingPrice`，mcp 分支改為型別化）：
-
-```
-user 輸入 > 型別化 MCP 均價（該 main_use averagePrice × area） > 成長率公式回退
-```
-
----
-
-## 5. 透明度層（anti-drift）+ D6 稅基註記
-
-沿用 `FormulaLine` / `CardBreakdown` 機制（`types/index.ts`）：每行的 `value` 與 `formula` 字串中的數字，皆由引擎自身 local 變數內插（不另行重算），`ResultsPanel` 純 render、不做算術。
-
-**新增行**（期末財富 + 房屋類型 + 貸款方案 + 稅基註記）：
-
-| 卡 | 新 FormulaLine id | formula 字串（代入引擎 local） |
-|----|-------------------|-------------------------------|
-| SELL | `sellNow.endWealth` | `淨變現 {netProceeds} ×(1+股市報酬率 {alt}%)^{N} = {sellEndWealth}` |
-| SELL | `sellNow.endWealthCagr` | `({sellEndWealth}/{initial})^(1/{N}) − 1 = {cagr}` |
-| HOLD | `hold.endWealth` | V1：`房產期末淨值 {propertyNetAtN} + 淨租金 {netRentalCF} = {holdEndWealth}`；V2：`房產期末淨值 {propertyNetAtN} + 再投資淨租金 {reinvestedRentalCF} = {holdEndWealth}` + note（慣例 V1/V2 + 對稱性說明） |
-| HOLD | `hold.endWealthCagr` | `({holdEndWealth}/{initial})^(1/{N}) − 1 = {cagr}` |
-| 房屋類型 | `property.houseType` | `類型 {type}（{definition}）{beta ? '；beta：資料較少僅供參考' : ''}` |
-| 貸款方案 | `financial.loanProgram` | `方案 {program}（{source}）；LTV {ltv}% / 利率 {rate}% / 額度上限 {cap} 萬{verified ? '' : '（待確認佔位值，以實際核貸為準）'}` |
-| 貸款方案 | `financial.loanBlend` | 混合貸款時：`方案額度 {capPart} 萬@{progRate}% + 一般補足 {excessPart} 萬@{genRate}% → 加權利率 {blendedRate}%` |
-| 流動性 | 既有 `estimatedSellingPrice` note | 擴充：`依 {type} 成交件數 {count} 件 → 流動性百分位 → 折價 {pct}%`（型別化失敗則標「以不分類型件數估算」） |
-| 稅（D6） | 既有 `capitalGainsTax` note | **擴充**：`稅基 = 售價 − 購入價，未扣可抵減取得成本/改良費用，為保守估計（偏高）；精確稅基屬 Phase 2` |
-
-**不變量**（AC-008.4）：卡片可見行逐步加總（淨變現 / 房產期末淨值 + 淨租金[V1] 或 + 再投資淨租金[V2]）必須對帳到 headline 期末財富。測試以此為 oracle（V1、V2 各一組）。
-
----
-
-## 6. INPUT → OUTPUT 連通性矩陣
-
-| 畫面參數 | 來源元件 | 驅動的輸出 | 經由函數 |
-|----------|----------|------------|----------|
-| purchasePrice | PropertyForm | initialInvestment、CGT 基準、兩路徑期末財富 | `calculateSellNow` / `calculateHoldAndRent` / `sellEndWealth` / `holdEndWealth` |
-| loanAmount（或 D2 LTV 推得） | FinancialForm / 貸款方案 | 清償貸款、利息、initialInvestment、兩路徑期末財富 | `calculateRemainingPrincipal` / 兩引擎 |
-| **貸款方案（D2）** | FinancialForm（新） | 帶入 LTV/利率/額度上限 → loanAmount/利息 → 兩路徑期末財富 | `LOAN_PROGRAM_PROFILES` → §4.6 連動 |
-| **LTV（D2 可編輯）** | FinancialForm（新） | loanAmount（受額度上限 clamp、混合）→ initialInvestment → 兩路徑期末財富 | §4.6 |
-| **利率（D2 可編輯）** | FinancialForm（新） | 月供、剩餘本金、累計利息 → HOLD；SELL 清償貸款 | `calculateMonthlyPayment` / `calculateRemainingPrincipal` |
-| **額度上限（D2 可編輯）** | FinancialForm（新） | 限制可貸額、超出以一般貸款補足（混合利率）→ 兩路徑 | §4.6 |
-| loanInterestRate、loanTerm | FinancialForm | 月供、剩餘本金、利息 | `calculateMonthlyPayment` / `calculateRemainingPrincipal` |
-| 持有成本（管理費/稅/保險） | FinancialForm | 累計持有成本 → netRentalCF → HOLD 期末財富 | `calculateAnnualHoldingCosts` |
-| expectedMonthlyRent、vacancyRate | FinancialForm | 累計租金 / 逐年淨租金 → netRentalCF → HOLD 期末財富（V1/V2） | `calculateEffectiveAnnualRent` |
-| **N（持有年數）** | ScenarioForm | 兩路徑複利期數、年化基準、圖表 X 軸 | 兩引擎 / `sellEndWealth` / `holdEndWealth` / `generateYearlyProjections` |
-| **股市報酬率** | ScenarioForm | SELL 期末財富複利、（V2 時）HOLD 淨租金再投資、損益兩平折現 | `sellEndWealth` / `holdEndWealth` / `calculateBreakEvenYears` |
-| 房價年增率（manual） | ScenarioForm | HOLD 未來售價 | `calculateHoldAndRent` |
-| 租金年增率（manual） | ScenarioForm | HOLD 累計/逐年租金 | `calculateHoldAndRent` |
-| **growthMode = macro** | ScenarioForm | 房價/租金年增率（覆寫 manual）→ HOLD | `resolveGrowthRates` → 兩引擎 |
-| macro CPI/薪資/人口 | MacroAssumptionsEditor | （macro 模式下）房價/租金年增率 → HOLD | `predictPriceGrowthRate` / `predictRentGrowthRate` |
-| **房屋類型（main_use，D3/D5）** | PropertyForm（新） | 型別化件數→流動性→折價；型別化均價→價格基準；beta 標示；D2 適用性 | `fetchDistrictCountsByType(…, mainUse)`（§4.2.3）/ `resolveLiquidity`（型別化路徑 §4.3）/ `searchActualSales({ mainUse })`（§4.2.1~4.2.2）/ `resolveExpectedSellingPrice` / `HOUSE_TYPE_PROFILES` |
-| **HOLD 淨租金慣例 V1/V2（D1）** | ScenarioForm（新） | HOLD 期末財富（名目 vs 逐年再投資） | `holdEndWealth(idleCashConvention)` |
-| 流動性開關 / maxDiscount | ScenarioForm | discountFactor → 兩路徑售價 | `resolveLiquidity` / `discountPctFromScore` |
-| 使用者預估售價 | ScenarioForm | 兩路徑售價基準（precedence user>mcp>growth） | `resolveExpectedSellingPrice` |
-
-**沉默失效檢查**（AC-009.1）：任何不驅動輸出的控制項（例如純顯示的市場 YoY、流動性百分位 readout）須標示「僅供顯示，不影響計算」。目前既知的純顯示項：MarketDataPanel 的流動性百分位（只讀）、market YoY（假設值標示）。
-
----
-
-## 7. Migration / 相容性
-
-### 7.1 保留（reuse，已驗證正確）
-
-- 流動性折價（毛價先折、SSOT thread、可關可調）—— `liquidity.ts` 全部保留。
-- 利息/本金拆分（利息計入報酬、本金轉資產）—— `calculateHoldAndRent` 保留。
-- 逐行透明度（`FormulaLine`/`CardBreakdown`，引擎同源字串）—— 保留並擴充。
-- macro SSOT（`resolveGrowthRates`，標示 what-if 非預測）—— 保留；重新擬合＝Phase 2（D-adjacent，Out of Scope）。
-- FUNRAISE 件數以 `transaction_year_range`、誠實標示「成交件數/流動性指標」—— 保留；D5 擴充 main_use。
-- NaN sentinel + `formatPercent/Money` 守衛 —— 保留。
-- 年化前向視野（`annualizationYears = holdingPeriodYears`）—— 保留（§6.2 修正不回歸）。
-
-### 7.2 替換（REPLACE，被污染的邏輯）
-
-- **headline**：從 `totalReturn` 改為 `endWealth`（= initialInvestment + totalReturn[或 V2 再投資版]）。
-- **建議（D4）**：`calculateAnalysis` 的 `difference = holdAndRent.totalReturn − sellNow.totalReturn`、相對 5% 門檻 **替換**為 `decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)`（對稱期末財富 + 絕對金額門檻）。
-- **年化語意**：headline 旁的 CAGR 改以期末財富/initial 的前向 N 年計。
-- **UI 文案**：SELL 卡「變現投入股市」正名為「SELL 路徑本質」；兩卡 headline 標為「N 年後總財富」；HOLD 卡標示 D1 慣例。
-- **過時型別註解修正（實作必做）**：`src/types/index.ts` 的 `SellNowResult.annualizationYears` 註解目前寫「現在出售＝購入至今的實際持有年數」，與鎖定的前向 N 視野（`annualizationYears = holdingPeriodYears`，§1.7/§7.1）**矛盾**，正是 §6.2 禁止回歸的 bug 文字。實作時**必須**將該註解更正為「現在出售與持有出租均以未來 N 年（holdingPeriodYears）年化（單一前向視野；design §1.7）」，與第 217 行 HOLD 側註解一致；此為語意正確性修正，不影響 runtime，但避免實作者被型別註解誤導。
-
-### 7.3 分支策略
-
-本 worktree `end-wealth-redesign` 即為實作分支（由 `transparency-connectivity` 分出，承接其通過的 oracle 測試）。期末財富 headline + 建議替換是語意變更，會改動既有「建議方向」oracle——於本分支明確更新這些 oracle（屬預期語意修正，非回歸）。完成後以 §8 測試策略 + 獨立 audit（`14-audit-protocol.md`）驗收再合併。
-
----
-
-## 8. 測試策略（讓 QA 留在機器上，不丟給使用者）
-
-### 8.1 Unit（`calculator.test.ts` 擴充）
-
-| 測試 | 目的 | Oracle |
+## 3. 完整因子模型（D-FACTORS）
+
+每個因子：**公式 / 預設 / 可編輯 / 路徑 / 試算**。金額單位「萬元」，除非標明。
+
+### 3.1 KEEP 側（年成本與收入）
+
+> KEEP 年持有成本（重用 `calculateAnnualHoldingCosts` 並**擴充維修費**）：
+> `annualHoldingCosts = 管理費×12/1e4 + 房屋稅/1e4 + 地價稅/1e4 + 保險/1e4 + 維修費`
+> 新增 `維修費 = 房屋今日現值 × 維修%/100`（決策 #2：預設 **1%/年、基數為今日現值**，system suggests / user-editable）。
+> KEEP **僅出租（RENT-OUT）情境**（決策 #1）：不建模自住設算租金。
+
+| 因子 | 公式 | 預設 | 可編輯 | 路徑 | 試算（例） |
+|------|------|------|--------|------|-----------|
+| 租金收入（出租） | `有效年租 = 月租×12×(1−空置%)`；逐年乘 `(1+租金年增率)` | 市場均租預帶 | 是 | KEEP | 月租3萬、空置5% → 首年 34.2 萬 |
+| 空置率 | 乘入有效年租 | 5% | 是 | KEEP | — |
+| 管理費 | `月費×12/1e4` | 坪數×100 元/月 | 是 | KEEP | 40 坪 → 4000 元/月 → 0.48 萬/年 |
+| 維修/修繕（新增） | `今日現值 × 維修%/100` | **1%/年（基數=今日現值）** | 是 | KEEP | 現值1300 × 1% = 13.0 萬/年 |
+| 房屋稅 | `年額/1e4` | 買價×0.1% | 是 | KEEP | 買價1000 → 1 萬/年 |
+| 地價稅 | `年額/1e4` | 買價×0.05% | 是 | KEEP | 買價1000 → 0.5 萬/年 |
+| 保險 | `年額/1e4` | 3000 元/年 | 是 | KEEP | 0.3 萬/年 |
+| 出租所得稅（新增） | `有效年租 × 邊際稅率 × 課稅比例` | **預設開啟（on）**，系統預帶稅率/比例 | 是（可關/改率） | KEEP | 34.2 × 5% × 1 ≈ 1.71 萬/年（預設開啟） |
+| 房貸利息 | 攤還表逐年利息（§2） | — | 由貸款參數 | KEEP | 見 `yearlyNetRentalCF` |
+| 房價增值 | `今日售價 × (1+房價年增率)^N` | 年增率預帶/手調（macro 時含通膨 CPI，決策 #8） | 是 | KEEP | 1300 × 1.03^10 = 1747.1 |
+
+> **維修費預設變更備註（供 design-review）**：鎖定後維修預設由原「0.5%/年」改為「1%/年（今日現值）」。§4.1 的完整 worked example 使用的年持有成本假設（2 萬）為刻意固定的範例值（非套用 1% 預設），兩個 oracle（SELL 894.8 / KEEP 1329.4）據此保留；若實作以 1% 現值預設計維修（1300×1%=13 萬/年），該範例的 KEEP 淨租金會較低，屬預期行為，非回歸。
+
+- **逐年淨租金現金流**（重用 `yearlyNetRentalCF`）：`CF_y = 有效年租_y − 年持有成本(含維修) − 第 y 年利息`。
+- KEEP 期末財富：
+  - V1（名目，預設）：`keepEndWealth = equityBasis + holdAndRent.totalReturn`（＝ `propertyNetAtN + Σ名目淨租金`）。
+  - V2（再投資）：`propertyNetAtN + Σ_y CF_y × (1+股市%)^(N−y)`。
+
+### 3.2 SELL 側
+
+| 因子 | 公式 | 試算（售價1300、remain5=699.05、持有5–10y 15%稅） |
 |------|------|--------|
-| end-wealth 恆等式 | `sellEndWealth == initial + sellNow.totalReturn`；`holdEndWealth(V1) == initial + holdAndRent.totalReturn` | §2 worked example 全精度值 |
-| 期末財富對帳（V1/V2） | 卡片可見行逐步加總 == headline endWealth（V1、V2 各一組） | §2.1 / §2.2 / §2.2b |
-| **D1 — V2 退化一致性** | stockReturnRate=0 → V2 == V1 | §1.6 #2 |
-| **D1 — V2 逐年複利** | 以逐年淨租金陣列驗證 `Σ CF_y×(1+r)^(N−y)`，含負現金流 | §1.5 |
-| 對稱公平性 | 證明建議用對稱期末財富（非含股市 sell vs 純房產 hold） | §2.4 |
-| **D4 — 絕對金額門檻** | diff 掃描跨越 ±10 萬邊界，建議在 sell/neutral/hold 正確切換；常數具名 | §1.7 |
-| 建議無不公平翻轉 | 掃描房價年增率 {−2,0,1,2,3,5}%，建議方向與期末財富一致 | 引擎掃描 |
-| 年化前向視野 | `annualizationYears === holdingPeriodYears` | §1.7 |
-| **D3 — 房屋類型→流動性** | 給定型別化 counts，`computeLiquidityScore` 正確（ties/singleton/uniform/null）；beta 類型旗標 | `liquidity.test.ts` + 型別化案例 |
-| **D2 — 方案帶入 + 可編輯** | 選方案帶入 LTV/利率/額度上限；覆寫後連動 | `LOAN_PROGRAM_PROFILES` |
-| **D2 — LTV 驅動** | LTV 改變 → loanAmount → initialInvestment → 兩路徑期末財富連動 | §4.6 |
-| **D2 — 利率驅動** | 利率改變 → 月供/剩餘本金/累計利息 → HOLD 連動 | §4.6 |
-| **D2 — 額度上限 + 混合** | 需求貸款 > 上限 → 超出以一般 LTV/利率補足、加權利率正確 | §4.6 |
-| **D2 — 適用性回退** | selfUseOnly 方案 + 非自用類型 → 回退一般貸款、顯示提示 | AC-005.7 |
-| **D2 — 誠實標示** | verified=false 之方案值掛「待確認佔位值」旗標 | §4.5 |
-| 無 NaN/Infinity | 極端輸入（0 坪/0 價/N=0/LTV100%→頭期款0/超大股市率）→ sentinel '—' | `annualizedReturnOrSentinel` + endWealth 守衛 |
-| 流動性 OFF 回歸 | 折價關閉完全重現整合前基準 | 既有 regression 測試 |
-| **D6 — 稅基保守註記** | 房地合一稅行帶「未扣可抵減成本、保守」註記 | AC-008.5 |
+| 售價 | 今日售價 basis（user>MCP>growth） | 1300 |
+| 交易成本 | `售價×(4%+0.1%)+3` | 1300×4.1%+3 = 56.3 |
+| 清償貸款 | `remainingToday`（§2） | 699.05 |
+| 房地合一稅 | `max(售價−買價,0)×稅率` | max(1300−1000,0)×15% = 45.0 |
+| 淨現金 | `售價−交易−清償−稅` | 1300−56.3−699.05−45 = **499.6** |
+| → 股市報酬 | `淨現金×(1+股市%)^N` | 499.6 × 1.06^10 = **894.8** |
 
-### 8.2 Integration / MCP（mock，不打 live）
+### 3.3 總體/市場因子 → 房價增值率 & 流動性折價（誠實：透明假設，非擬合預測）
 
-| 測試 | 目的 |
-|------|------|
-| 房屋類型 MCP 連通（mocked，D5） | `searchActualSales({ mainUse })` 以 **mock client** 回傳型別化件數/均價；斷言送出 args **含 `main_use`（值 = enum 字串 verbatim）**、**含 `transaction_year_range`**、**不含 `building_type`**、**不含 `property_type`（有 mainUse 時）**、**不含 `months`（有 rocYear 時，MEDIUM-2 互斥規則）**、**NEVER `year_range`**（§4.2.1） |
-| `fetchDistrictCountsByType` per-district 列舉（D5） | mock client 下，驗證對 `getDistrictsByCity(city)` 回傳的每一區各發一次查詢（**呼叫次數 = 區數**）、組裝 `district→count` map、逐區失敗省略該區（非 0）、成功區數 `< 2` → 回傳 null（§4.2.3） |
-| 參數名 schema 探測 gate（Finding 2） | mock `tools/list` 回傳 `search_actual_sales` input schema；驗證實作在硬寫參數名前先探測、且當 schema 參數名與預設不符時以 schema 為準（不硬寫未探測名稱） |
-| MCP 不可用 graceful | 網路失敗 / 任一區失敗過多 → null → 退回不分類型 `fetchDistrictCounts` + 「以不分類型件數估算」標示 / 靜態快取 / 整合前行為，UI 不 block、不丟錯 |
-| memo key 含 main_use（D5） | key = `configId|city|rocYear|main_use`；不同類型不互相污染快取、重複 render 不重打 N 次 |
+**少子化 / 通膨 / 薪資 → 房價年增率**（macro 模式；`predictor.ts` 手調線性 what-if）：
+```
+房價年增率 = β0 + β1·CPI + β2·薪資成長 + β3·人口成長
+           = 2.5 + 0.8·CPI + 1.2·薪資 + 0.3·人口   （係數為手調常數，非擬合）
+租金年增率 = γ0 + γ1·CPI + γ2·薪資 + γ3·房價年增率 = 1.5 + 0.6·CPI + 0.8·薪資 + 0.2·房價
+```
+- 例：CPI 2.0、薪資 2.5、人口 −0.3 → 房價 = 2.5+1.6+3.0−0.09 = **7.01%/年**（即 investigation 中觀察到的 macro 7%）。
+- 少子化 = 人口成長為負 → 透過 β3 壓低房價年增率；通膨 = CPI → 透過 β1 推升。
+- **誠實**：係數是手調旋鈕，輸出為「情境假設 / what-if」，UI 必掛此標籤（FR-F16、FR-T3）。係數重新擬合屬 Phase 2（out-of-scope）。
 
-> **governance 測試隔離**（`04-testing-policy.md`）：所有 MCP 呼叫一律 mock，不打 live FUNRAISE production；測試資料自足、測後清理。
+**通膨（inflation）真正接線（決策 #8，CRITICAL）**：
+- 畫面上**只有一個** CPI/通膨來源：`MacroAssumptionsEditor.cpiGrowthRate`（既有、真正驅動 `resolveGrowthRates(macro)`）。它即「通膨率」的 single source of truth。
+- 因此調整通膨率（= macro CPI）→ `β1·CPI`（房價）與 `γ1·CPI`（租金）改變 → 房價/租金年增率改變 → SELL 未來售價、KEEP 未來售價與租金、期末財富皆隨之改變（**非 inert**）。
+- 實作連接點：`resolveGrowthRates(predictor.ts:206)` 的 macro 分支讀 `macro.cpiGrowthRate`；此即通膨接線點，無需另拉欄位。
 
-### 8.3 E2E（Playwright，列舉即可）
+> **單一 CPI 來源的具體欄位處置（決策 #8 定案 — 方案 A，實作必依此，消除「兩個 CPI 欄位並存」歧義）**：
+> 1. **移除** `ScenarioForm.inflationRate` 畫面欄位（ScenarioForm.tsx:282 目前標「僅供參考，未直接進入試算」的那個 inert 欄位）。
+> 2. **移除** `ScenarioData.inflationRate` 型別欄位；同步清掉所有帶 `inflationRate: n` 的測試 fixture 與情境按鈕 preset（如 `ResultsPanel.correctness.test.tsx`、`ScenarioForm.tsx` 情境按鈕）。此為實作期必做的型別/fixture 清理，非本文件 docs 改動。
+> 3. 通膨/CPI **唯一**由 `MacroAssumptionsEditor.cpiGrowthRate` 呈現與輸入。
+> 4. **manual 成長模式**下該 slider 標示「僅於 macro 成長模式生效」且**不**覆寫使用者手填的 manual 房價/租金年增率（manual 模式通膨對該兩值不生效，誠實揭露，符合 FR-T2 不偽裝精神）。
+> 5. UI 標籤：由舊「inflationRate 僅供參考 / informational only」改為「情境假設 / what-if（macro 模式透過 CPI→房價/租金成長進入試算）」。
+>
+> **接線斷言（§8 測試必含）**：(a) 畫面只有一個 CPI/通膨來源（移除後 `inflationRate` 欄位與型別皆不存在）；(b) macro 模式下改 `cpiGrowthRate` → 房價年增率、租金年增率、SELL/KEEP 期末財富**嚴格變動**（非 inert）；(c) manual 模式下改 `cpiGrowthRate` → 手填 manual 房價/租金年增率**不變**（誠實不生效）。
+>
+> 備註：方案 B（保留 ScenarioForm 單一欄雙向 bind 到 `cpiGrowthRate`、刪除 MacroAssumptionsEditor 的重複 slider）為同等可行的替代，但本案鎖定方案 A（移除 ScenarioForm 的 inert 欄位，CPI 統一落在既有 MacroAssumptionsEditor），避免跨元件雙向綁定的額外狀態同步。
 
-- 填入 msg-8 輸入 → 期末財富 headline 顯示 SELL 503.5 / HOLD 437.7（V1）、建議「賣」。
-- 切 D1 慣例 V1↔V2 → HOLD 期末財富與明細連動（alt=0 時兩者相等）。
-- 切換房屋類型 → 流動性/價格基準 readout 改變；停車空間/工業用顯示 beta。
-- 切換貸款方案 → LTV/利率/額度上限帶入；調 LTV/利率 → initialInvestment 與兩路徑數字連動；新青安 + 商業用 → 顯示「限自用住宅」並回退一般貸款。
-- 關閉流動性折價 → 數字回退。
+**移轉棟數/成交件數 → 流動性折價**（`liquidity.ts`；FUNRAISE 實價登錄件數）：
+```
+score       = 選定區成交件數在同城各區的百分位（0..1；ties 取較低 rank；資料不足→null）
+discountPct = enabled && score!=null ? maxDiscountPct×(1−score) : 0   （預設 maxDiscountPct=5%）
+毛售價      = 售價 basis × (1 − discountPct/100)   ← 於交易成本與稅之前
+```
+- 例：某區 score=0.2 → 折價 5%×0.8 = 4%；毛售價 ×0.96。
+- **折價 vs 燈號分工**：連續 `score` 百分位驅動**折價金額**（上式，不變）；§4.2 的流動性**燈號**（綠/黃/紅）另以「同城各區的三等分（thirds）」判定（決策 #4，見 §4.2）。兩者同源於 `score`，但燈號用三段離散門檻。
+  - **no-signal 語意刻意不同**：`computeLiquidityScore` 在 `N<=1` 與 `uniform(max===min)` 兩種資料不足情況回傳 `score=1.0`（fail-toward-no-penalty，供折價用 → 折價 0%，不懲罰）。**燈號不得沿用此 1.0 判綠**；燈號端對 `score=null`、`cityDistrictN<=1`、`uniform` 一律**歸紅並標「資料不足」**（§4.2）。此為決策 #4「資料不足亦歸紅」與誠實標示的要求。
 
----
+> **no-signal 必須由引擎顯式攜帶旗標（型別/引擎變更，決策 #4 可實作性定案；修 design-review F-1）**：
+>
+> **問題**：三種 no-signal 中，`score===null` 與 `cityDistrictN<=1` 可由現有 `LiquidityResolved` 推得，但 **`uniform(max===min)` 無法**——uniform 時 `computeLiquidityScore` 回 `1.0`，與「選定區為真·最高百分位」的合法 `score=1.0` 完全無法區分。現行 `LiquidityResolved` 只暴露 `score / discountPct / discountFactor / transactionCount / cityDistrictN / transactionYear / applied / countsBasis / basisLabel`，**沒有** counts 原始陣列、**也沒有** uniform/no-signal 旗標，故評分卡端無從得知「全城各區件數相同（必紅）」。若不補旗標，自然實作會把 uniform 的資料稀疏城市以 `score=1.0` 畫成綠燈——正是決策 #4 禁止的「偽裝成容易脫手」。
+>
+> **定案（實作必依此；本文件僅規格，不改 `src/`）**：於 `LiquidityResolved` 新增單一判別旗標：
+> ```ts
+> // src/types/index.ts — LiquidityResolved 新增欄位
+> /**
+>  * no-signal（資料不足/無信號）旗標（決策 #4）。
+>  * true ⟺ score===null || cityDistrictN<=1 || uniform(max===min)。
+>  * 燈號端一律據此歸紅；折價端不受影響（仍 fail-toward-no-penalty）。
+>  */
+> noSignal: boolean
+> ```
+> 設定點**必須**在 **counts 仍在 scope 的地方**（唯一能知道 `max===min` 之處）：
+> - `resolveLiquidity`（liquidity.ts）：城市不在快取的 early-return 分支 `noSignal: true`；主回傳處以 `counts` 計 `const uniform = cityDistrictN >= 1 && Math.max(...counts) === Math.min(...counts)`，`noSignal = score === null || cityDistrictN <= 1 || uniform`。
+> - `resolveLiquidityByType.fromCounts`（liquidity.ts）：`values` 即 counts，同式計 `uniform`/`noSignal`；`noSignal()` 基底結果 `noSignal: true`。
+>
+> **燈號端只讀 `resolved.noSignal`**（§4.2），**不得**自行從 `score` 的數值大小反推 uniform（因 `score=1.0` 二義）。
+> 連通矩陣（§5）與測試（§8）同步記錄此欄位。
+- 件數以 `main_use`（型別化）+ `transaction_year_range`（成交年，非完工年）查詢；型別化不足 → 回退不分類型全城件數並標示「流動性以不分類型件數估算」。
+- **誠實**：件數是「成交件數（流動性指標）」，非官方移轉棟數、非預測。
 
-## 9. 已鎖定決策與 Phase 2 backlog
-
-### 9.1 六項鎖定決策（取代 v2 §9 OPEN QUESTIONS）
-
-| # | v2 OPEN QUESTION | v3 鎖定結果 |
-|---|------------------|-------------|
-| 1 | HOLD 側閒置現金流慣例 | **D1**：V1（名目，**預設**）+ V2（逐年再投資）兩者皆實作、可切換、逐分對帳、對稱性論述 |
-| 2 | LTV 預設數字 / 是否細分 | **D2**：改為「貸款方案選擇器」（一般/新青安/軍公教築巢/自購住宅利息補貼），各帶可編輯 LTV/利率/額度上限、真實來源 + 誠實標示 + 適用性限制 |
-| 3 | v1 房屋類型範圍 | **D3**：全 6 類納入；**停車空間、工業用標 beta** |
-| 4 | 建議門檻（相對 2%？） | **D4**：改**絕對金額**具名常數 `NEUTRAL_BAND_WAN`（預設 10 萬） |
-| 5 | 型別化件數 MCP 路徑 | **D5**：採 per-district `search_actual_sales({ main_use })` + `transaction_year_range`；graceful cache/fallback（失敗退不分類型 + 標示） |
-| 6 | 房地合一稅基可抵減成本 | **D6**：**Out of Scope（Phase 2）**；保守稅基 + 程式碼/UI 註記 |
-
-### 9.2 Phase 2 backlog（確認 Out of Scope）
-
-- predictor 係數重新擬合（`PRICE_MODEL`/`RENT_MODEL` 改資料擬合）——macro 維持手調 what-if。
-- 房地合一稅精確稅基（可輸入可抵減取得成本/改良費用、重購退稅、自用住宅 400 萬免稅額等，D6）。
-- 真實 YoY 房價/租金資料擬合（取代 `ASSUMED_*` 占位常數）。
-- 貸款方案即時核貸 API（經查證不存在；維持可編輯預設 + 誠實標示）。
-
----
-
-## 10. 風險與緩解
-
-| 風險 | 緩解 |
-|------|------|
-| 改 headline/建議會動既有 oracle 測試 | 本分支明確更新 oracle，標為語意修正；保留流動性/透明度回歸測試不動 |
-| D1 — V2 逐年現金流讓「可手算」變難 | 預設 V1；V2 附完整公式字串 + 退化測試（alt=0 → V2==V1）；逐年利息由攤還表推得 |
-| D2 — 貸款方案數字被誤認為真實即時核貸 | 強制誠實標籤；verified=false 掛「待確認佔位值」；不虛構 API；適用性限制自動回退 |
-| D2 — 混合貸款加權利率算錯 | 以本金加權、單一函數集中、單元測試覆蓋「需求 > 上限」案例 |
-| D5 — 型別化 MCP 查詢增加延遲/多次查詢 | memo（key 含 main_use）+ graceful fallback（退不分類型 + 標示）；UI 不 block |
-| D4 — 絕對門檻在超大/超小標的失準 | 具名常數、UI 顯示「中性區間 ±10 萬」、文件化理由；可調 |
-| 房價 −2% 等悲觀情境給「賣」被誤解為 bug | 卡片明述「期末財富只在資料支持時倒向某方」；提供框架對照說明 |
-| D6 — 保守稅基高估稅額 | 程式碼/UI 註記「保守、精確稅基屬 Phase 2」；避免使用者誤判 |
+### 3.4 難量化因子（決策 #5：IGNORE，不實作）
+- **決策 #5（已鎖定）**：房東心力、資金彈性（作為獨立評分項）、個人規劃 → **完全不實作**（無註記、無 toggle、無評分）。
+- **波動（股市 vs 房產穩定）**：**可選**。僅在實作成本極低（trivial）時加入一則唯讀註記；否則省略。
+- 評分卡因此只剩「流動性燈號」為核心（§4.2）。
 
 ---
 
-**END OF DESIGN（v3 — D1–D6 LOCKED）**
+## 4. 三層輸出設計（D-OUTPUT）
+
+### 4.1 第 1 層 — 財務層期末財富（對帳到元）
+
+**SELL**（`sellEndWealth`，重用）：
+```
+sellEndWealth = netProceeds × (1 + 股市%/100)^N
+恆等式：sellEndWealth === equityBasis + sellNow.totalReturn
+```
+**KEEP**（`holdEndWealth`，重用）：
+```
+propertyNetAtN = futureSellingPrice − futureTxCost − futureTax − remainingAtN
+V1: keepEndWealth = equityBasis + holdAndRent.totalReturn = propertyNetAtN + Σ名目淨租金
+V2: keepEndWealth = propertyNetAtN + Σ CF_y×(1+股市%)^(N−y)
+```
+
+**完整 worked example**（買價1000/原貸800/2.1%/30y/已持有5年；售價1300；N=10；股市6%；房價增值3%；月租3萬、空置5%、年持有成本2萬；V1；已以 node 對照引擎公式）：
+
+| 項目 | SELL | KEEP |
+|------|------|------|
+| 今日售價 | 1300 | — |
+| 清償貸款（§2） | 699.05（今日剩餘） | — |
+| 交易成本 | 56.3 | 未來 futTx（見下） |
+| 房地合一稅 | 45.0 | 未來 futTax |
+| 淨現金 | 499.6 | — |
+| N 年後房產淨值 propertyNetAtN | — | futPrice 1747.1 − futTx − futTax − remainingAtN 462.4 = **1098.0** |
+| N 年淨租金（名目） | — | 租金 374.5 − 利息 123.0 − 持有成本 20 = **231.4**（含持有成本已入；中間值為顯示四捨五入，精確為 231.5，不影響 headline） |
+| **期末總財富** | 499.6 × 1.06^10 = **894.8** | 1098.0 + 231.4 = **1329.4** |
+| **差額** | — | KEEP − SELL = **+434.6 萬（財務傾向續抱）** |
+
+> **中間值四捨五入備註**：淨租金組件「374.5 − 123.0 − 20」精確為 231.5，表中 231.4 為顯示四捨五入；headline KEEP **1329.4** 與差額 **+434.6** 由引擎全精度計算，不受此顯示捨入影響。實作者**無需**逐位對齊 231.4，只需保證 headline 與 brief oracle（SELL 894.8 / KEEP 1329.4 / 差額 +434.6）一致。
+>
+> 對帳規則：UI 顯示的 `期末總財富` 行 formula 以引擎 local（netProceeds、propertyNetAtN、淨租金）內插，使用者可逐項相加還原到 headline；SELL 恆等式與 KEEP V1 恆等式保證「初始投入 + 自身 totalReturn === 期末財富」（已存在於 calculator.ts 註解與 `sellEndWealth`/`holdEndWealth` 實作）。
+>
+> **房地合一稅率備註（NIT-2，供實作者，不影響 oracle）**：此 worked example 為手搭說明值，持有 5+10=15 年時套用 **15% 作為示意稅率**以導出 pinned oracle（propertyNetAtN 1098.0 → KEEP 1329.4）。**真實引擎** `getCapitalGainsTaxRate(15)` 落在 **>10 年級距 = 10%**。示意的 15% 僅為範例教學用；實作者請以引擎實際級距（15 年→10%）為準，勿把示意稅率誤認為引擎級距。headline oracle 由引擎全精度計算（§4.1 已載明無需逐位對齊中間值），此備註不改變任何 pinned oracle。
+
+### 4.2 第 2 層 — 風險評分卡（不金錢化；最小化）
+
+評分卡**最小化**（決策 #5）：核心只有流動性燈號；波動註記可選（trivial 才做）。
+
+| 評分項 | 來源 | 綠 | 黃 | 紅 |
+|--------|------|----|----|----|
+| 流動性/脫手難易（核心） | `liquidity.score` 百分位 → **同城各區三等分** | 前 1/3（top third，容易脫手）且非 no-signal | 中間 1/3（middle third） | 後 1/3（bottom third）**或 no-signal 資料不足**（score=null / cityDistrictN≤1 / uniform） |
+| 股市 vs 房產波動（**可選**，trivial 才做） | 股市報酬率設定 + 定性唯讀註記 | — | — | — |
+
+**流動性燈號門檻（決策 #4，已鎖定）** — 具名常數、single source of truth：
+```
+令 cityDistrictN = 同城有件數資料之區數
+   rank = 選定區由少到多的名次（0-based，ties 取較低 rank）
+   pctl = rank / max(cityDistrictN−1, 1)        // 0..1，與折價所用 score 同源
+
+no-signal（資料不足/無信號）—— 由引擎顯式旗標 resolved.noSignal 攜帶（見 §3.3）：
+   resolved.noSignal === true
+     ⟺ score === null                （選定區不在集合）
+        OR cityDistrictN <= 1          （singleton/空集合）
+        OR uniform(max === min)        （全城各區件數相同，無法分出高低）
+   —— uniform 僅在 counts 仍在 scope 的引擎端可知，故必須由 noSignal 旗標帶出，
+      燈號端不可從 score 數值反推（score=1.0 對「真·最高」與「uniform/singleton」二義）。
+
+燈號（燈號端只讀 resolved.noSignal 與 pctl，不自行判 uniform）：
+  紅：resolved.noSignal === true  OR  pctl < 1/3
+  黃：!noSignal  且  1/3 ≤ pctl < 2/3
+  綠：!noSignal  且  pctl ≥ 2/3
+```
+- 以「同城（same city）」為比較母體（非跨城）。
+- **燈號與折價雖同源於 `score`，但 no-signal 語意各自正確、不得共用**：
+  - **折價**沿用 `computeLiquidityScore` 的 fail-toward-no-penalty（`N<=1` 或 `uniform` → `score=1.0` → 折價 0%，不懲罰變現）。
+  - **燈號**則對 no-signal **保守歸紅並標示「資料不足」**；**明文禁止**把折價用的 `score=1.0`（no-signal）當成 `pctl=1.0` 判成綠燈。資料稀疏/無信號城市不得偽裝成「容易脫手」（違反誠實標示與決策 #4「資料不足亦歸紅」）。
+- 實作提示：燈號端**只依賴 `resolved.noSignal`**（§3.3 定義，於 `resolveLiquidity`/`resolveLiquidityByType.fromCounts` 的 counts-in-scope 處計算），不得只看 `score` 的數值大小；`score=1.0` 在 UI 端無法區分「真·最高百分位」與「uniform/singleton 的 no-signal 回退值」，故 uniform 偵測必須在引擎端完成並經 `noSignal` 旗標傳遞。
+- **已移除**：資金彈性、當房東心力評分項（決策 #5）。
+- 評分卡以燈號/徽章呈現，**不**併入金額（FR-O6）。
+
+### 4.3 第 3 層 — 綜合建議決策規則
+
+**決策 #7（已鎖定）：財務期末財富贏家即為建議；流動性紅燈不翻轉，只加 WARNING。**
+```
+diff = keepEndWealth − sellEndWealth          （萬元；重用 decideRecommendation）
+主結論（財務贏家 = 建議）：
+  diff >  NEUTRAL_BAND_WAN  → 建議「傾向續抱」
+  diff < −NEUTRAL_BAND_WAN  → 建議「傾向賣」
+  |diff| ≤ NEUTRAL_BAND_WAN → 「兩者接近」（財務上無顯著差別）
+任一 endWealth 非有限 → neutral（fail toward 不下強烈建議）
+保留既有絕對中性區間常數 NEUTRAL_BAND_WAN（若 calculator.ts 已定義）。
+
+流動性燈號 = 加註，不翻轉（NOT override）：
+  - 建議「傾向賣」且流動性紅燈 → 主建議「傾向賣」不變，旁顯明確 WARNING：
+      「⚠️ 脫手不易（流動性紅燈，同城後 1/3），實際變現時間/折價風險高」
+  - 建議「傾向賣」且流動性黃燈 → 輕度 caveat（可選）。
+  - 「兩者接近」→ 可引用流動性燈號作為軟性傾向說明，但不產生強制結論。
+```
+- 最終輸出一段**理由敘述**，同時引用財務差額與流動性燈號（FR-O7/O8），非單一冷數字。
+- **紅燈絕不覆寫財務贏家**（決策 #7）；WARNING 與主建議並列呈現。
+
+---
+
+## 5. INPUT → OUTPUT 連通矩陣（每個畫面輸入都可追蹤到輸出，無靜默 inert）
+
+| 輸入（畫面欄位） | 經過哪個函數 | 驅動哪些輸出 |
+|------------------|--------------|--------------|
+| 買價(當初) | loanModel.equityBasis；房地合一稅基 | 兩卡初始投入、稅、期末財富 |
+| 銀行貸款(當初) L0 | `calculateRemainingPrincipal` | 兩卡清償貸款、利息、equityBasis、期末財富 |
+| 自備款(當初)（使用者輸入） | 呈現/對帳用；**不**進 equityBasis（equityBasis 固定 = 買價 − L0）；觸發一致性檢查 `|買價 −(自備款+L0)|>ε` | 原始資金結構明細行 + 不符時誠實提示 |
+| 頭期款（預售，使用者輸入，記錄用） | 原始資金結構呈現（不進攤還、不進 equityBasis）；觸發一致性檢查 `|買價 −(頭期款+自備款+L0)|>ε` | 僅「原始購屋資金結構」明細行（誠實標示）+ 不符時誠實提示 |
+| 利率 / 年限 / 已持有年數 | `calculateRemainingPrincipal` | 兩卡清償貸款、利息、月供 |
+| 成數 LTV / 鑑價比例 | `resolveLoan`（僅預帶 L0） | 預帶的「銀行貸款(當初)」建議值 + 鑑價基準明細行 |
+| 今日售價（user/MCP/growth） | `resolveExpectedSellingPrice` | SELL 售價、KEEP 未來售價 |
+| 房價年增率（manual/macro） | `resolveGrowthRates` → KEEP | KEEP 未來售價、期末財富；macro 時欄位顯示模型值（FR-FIX-3） |
+| 租金年增率 | KEEP 逐年租金 | KEEP 租金、淨租金 CF |
+| 股市報酬率 | `sellEndWealth` / KEEP V2 | SELL 期末財富（opportunity cost）、V2 再投資 |
+| 空置率/管理費/維修%/房屋稅/地價稅/保險/出租所得稅 | `calculateAnnualHoldingCosts`(擴充)/租金 | KEEP 年成本、淨租金、期末財富 |
+| 流動性開關/折價上限 | `resolveLiquidity(ByType)` | 兩卡毛售價折價、評分卡流動性燈號 |
+| 流動性 no-signal 旗標 `resolved.noSignal`（新增；於 counts-in-scope 處計算 = `score===null \|\| cityDistrictN<=1 \|\| max===min`，決策 #4/F-1） | `resolveLiquidity` / `resolveLiquidityByType.fromCounts` | 評分卡流動性燈號：`noSignal===true → 紅「資料不足」`（燈號端唯一的 uniform/no-signal 判據，不從 `score` 反推） |
+| 房屋類型 main_use | `resolveLiquidityByType` | 型別化件數 → 流動性折價、評分卡 |
+| N（持有年數；預設 5、範圍 1–30，決策 #6） | 全引擎 | 兩卡期末財富、年化、差額、建議 |
+| idleCashConvention V1/V2 | `holdEndWealth` | KEEP 期末財富 |
+| 通膨率（**唯一欄位** = `MacroAssumptionsEditor.cpiGrowthRate`，決策 #8；舊 `ScenarioForm.inflationRate` 已移除） | `resolveGrowthRates`(macro) 讀 `macro.cpiGrowthRate` | macro 模式房價/租金年增率 → SELL/KEEP 未來售價、KEEP 租金、兩卡期末財富。**非 inert**；標籤「what-if（macro 模式透過 CPI→成長進入試算）」。manual 模式標「僅於 macro 生效」且不覆寫 manual 年增率 |
+| 綜所稅邊際稅率（新增，出租所得稅預設開啟） | KEEP 出租所得稅 | KEEP 年成本（預設開啟，可關/改率） |
+
+---
+
+## 6. 透明度層（engine-sourced、anti-drift）涵蓋所有新因子
+
+- 重用 `FormulaLine` / `CardBreakdown` 機制：每行 `value` 與 `formula` 字串的數字同取自引擎 local，不另算（既有契約）。
+- 新增/擴充的逐行明細（新 `FormulaLine.id`）：
+  - `loan.remainingToday`：`原貸 L0 依已持有 e 年攤還 → remainingToday`
+  - `loan.equityBasis`：`買價 − 原貸 L0 = equityBasis`
+  - `keep.maintenance`：`現值 × 維修%/100 = 維修費/年`
+  - `keep.rentalIncomeTax`：`有效年租 × 邊際稅率 × 課稅比例 = 出租所得稅/年`（開啟時才 push）
+  - `property.originalFunding`：原始購屋資金結構（成屋/預售屋呈現，誠實標示「記錄用、不進攤還」）
+- 既有行（售價、交易成本、清償、稅、淨收入、利息/本金拆行、期末財富/CAGR、流動性折價、macro 註記）一律保留（FR-FIX-5 不回歸）。
+- `tsc -b` 0 error 作為 telemetry 完整性守衛（NFR-4）。
+
+---
+
+## 7. Recompute-on-change / 過期狀態 & 成長率來源顯示
+
+### 7.1 FR-FIX-2 重算或過期標示
+- 設計選項（實作擇一；建議 A）：
+  - **A（建議）debounce 重算**：以 `useEffect` 監看所有引擎輸入，debounce（~300ms）後呼叫 `calculateAnalysis`，結果卡永遠對應當前輸入。優點：杜絕 stale；缺點：MCP 相依值需確保已 resolved（沿用現有 `effectiveLiquidity` 已就緒才用的 pattern）。
+  - **B 明確過期旗標**：保留「開始分析」按鈕，但輸入變更後將 `result` 標為 `stale`，結果卡顯示「⚠️ 輸入已變更，請重新分析」並視覺弱化，直到重新點擊。
+- 任一方案都必須保證：**表單顯示值與結果卡的貸款基礎永不並存不一致**（修 investigation #2）。
+
+### 7.2 FR-FIX-3 成長率來源顯示
+- `growthMode === 'macro'` 時：房價年增率欄位顯示 `resolveGrowthRates(macro)` 推得值（或停用手動欄 + 「由模型推導」徽章）。ScenarioForm 已有 `resolvedGrowth` readout；需把**同一值回填/覆蓋顯示欄位**，杜絕 −2% 欄位與 7% 引擎值矛盾。
+
+### 7.3 FR-FIX-4 月供單一來源
+- FinancialForm「預估月供」改讀 `displayResolved.loanAmount / blendedRate`（program 模式），與貸款金額欄一致（目前用 raw `data.loanAmount`）。
+
+---
+
+## 8. 測試策略（實作後由 unit + e2e 證明；QA 留在機器上）
+
+### 8.1 Unit（vitest；重用既有測試骨架）
+- **攤還正確性**：`calculateRemainingPrincipal(800,2.1,30,5) ≈ 699.05`；`e=0 → 800`；`e≥term → 0`；`m=0` 線性；負/0 無 NaN/Infinity。
+- **equityBasis**：`買價 − 原貸`，兩卡相同；與任何「記錄用頭期款/自備款」無關（**反污染斷言**：改預售頭期款或自備款，兩卡清償貸款/初始投入/equityBasis 不變）。**一致性提示斷言**：輸入自備款 ≠ 買價−L0（超過 ε）→ 顯示誠實提示，但 equityBasis 與兩卡期末財富維持以 買價−L0 計算（不被使用者輸入污染）。
+- **每因子效果**：維修%↑ → KEEP 年成本↑、期末財富↓；空置率↑ → 淨租金↓；出租所得稅開啟 → KEEP↓；房價年增率↑ → KEEP 未來售價↑；股市%↑ → SELL 期末財富↑。
+- **期末財富對帳（兩路徑）**：`sellEndWealth === equityBasis + sellNow.totalReturn`；`keepEndWealth(V1) === equityBasis + holdAndRent.totalReturn`；逐行相加還原 headline。
+- **建議規則**：diff 跨越 ±`NEUTRAL_BAND_WAN` 的三態；非有限 → neutral。
+- **流動性**：百分位、ties、資料不足 null → 折價 0；型別化回退標籤。
+- **成長率 SSOT**：manual 逐字；macro 由模型推得且 source 標示。
+- **通膨接線（決策 #8）**：畫面僅一個 CPI 來源（`cpiGrowthRate`，`inflationRate` 欄位/型別已移除）；macro 模式改 `cpiGrowthRate` → 房價/租金年增率與 SELL/KEEP 期末財富嚴格變動；manual 模式改 `cpiGrowthRate` → 手填年增率不變（誠實不生效）。
+- **流動性 no-signal 旗標（決策 #4 / F-1）**：`resolveLiquidity` 與 `resolveLiquidityByType.fromCounts` 在 `score=null`、`cityDistrictN<=1`、`uniform(max===min)` 三種情況皆回 `resolved.noSignal===true`；其餘情況 `false`。**關鍵 uniform 斷言**：uniform counts（如 `[7,7,7]`）→ `resolved.noSignal===true`（即使 `score===1.0`）**且** `discountPct===0`（折價端仍 fail-toward-no-penalty）。燈號端據 `noSignal` 判紅，不得因 `score=1.0` 判綠。
+- **無 NaN/Infinity**：年化/CAGR sentinel → `—`。
+
+### 8.2 元件/整合（@testing-library/react）
+- 評分卡渲染：各燈號門檻 → 綠/黃/紅正確；**燈號端僅讀 `resolved.noSignal`**：`noSignal===true`（null/singleton/uniform）→ 紅並標「資料不足」（即使 `score===1.0`）；`noSignal===false` 時才依 `pctl` 三等分（決策 #4 / F-1）。
+- 通膨單一來源：畫面不存在 `ScenarioForm.inflationRate` 欄位（已移除）；唯一 CPI 輸入為 `MacroAssumptionsEditor.cpiGrowthRate`（決策 #8）。
+- 綜合建議：財務贏家 × 評分卡 → 正確敘述與加註。
+- 連通性：改每個畫面輸入 → 對應輸出變動（連通矩陣逐列）；inert 欄位有誠實標籤。
+- FR-FIX-3：macro 模式欄位顯示模型值，不顯示矛盾手動值。
+- FR-FIX-4：月供 = 解析後 loanAmount 推得。
+
+### 8.3 E2E（Playwright）
+- 反污染端到端：記錄原始購屋（成屋/預售屋）→ 改「頭期款（記錄用）」→ 兩卡清償貸款/初始投入不變。
+- 重算/過期：改輸入 → 結果卡重算（A）或顯示「輸入已變更，請重新分析」（B）。
+- 三層輸出齊備且 headline 可由逐行明細手算對帳。
+- MCP 不可用 → graceful（折價 0%、不 crash）。
+
+---
+
+## 9. LOCKED DECISIONS（已鎖定，取代原 OPEN QUESTIONS；同 requirements §10）
+
+> 2026-10-18 Human 鎖定；以下為設計定案。
+
+1. **自住設算租金**：不支援（§0、§3.1）。KEEP 僅出租情境。
+2. **維修%/年**：預設 **1%/年、基數=今日現值**，可編輯（§3.1）。
+3. **出租所得稅**：**預設開啟**，系統預帶稅率/比例，可關/改率（§3.1、§5）。
+4. **流動性燈號門檻**：**同城各區三等分** —— 前 1/3 綠、中間 1/3 黃、後 1/3 紅（§4.2）。
+5. **難量化因子**：IGNORE，不實作；評分卡只剩流動性（+可選波動註記）（§3.4、§4.2）。
+6. **N 預設/範圍**：預設 5、範圍 1–30、可編輯（§1.1、§5）。
+7. **綜合建議規則**：財務贏家即建議；紅燈不翻轉，只加 WARNING；保留 `NEUTRAL_BAND_WAN`（§4.3）。
+8. **通膨率**：真正接線——**單一來源 = `MacroAssumptionsEditor.cpiGrowthRate`**（方案 A：移除 `ScenarioForm.inflationRate` 欄位與型別）；調整即改變房價/租金成長與結果；manual 模式標「僅於 macro 生效」；標籤改為 what-if（§3.3、§5）。
+
+### 9.1 design-review 已覆核的鎖定衝突點（iteration 2 收斂）
+- **維修預設 0.5%→1% 現值**：§4.1 完整 worked example 的持有成本假設（2 萬/年）是固定範例值、未套 1% 現值預設；oracle（SELL 894.8 / KEEP 1329.4）據此保留。§3.1 備註已標示「範例固定值 ≠ 1% 現值預設」區隔。**（review PASS）**
+- **通膨單一來源（決策 #8，原 MEDIUM → 已定案）**：採**方案 A**——移除 `ScenarioForm.inflationRate` 欄位與 `ScenarioData.inflationRate` 型別，CPI/通膨唯一落在 `MacroAssumptionsEditor.cpiGrowthRate`；manual 模式標「僅於 macro 生效」且不覆寫手填年增率；fixture 同步清理（§3.3）。接線斷言已入 §8。
+- **流動性燈號 no-signal（決策 #4，原 MEDIUM → 已定案）**：燈號對 `score=null`／`cityDistrictN<=1`／`uniform(max===min)` 一律歸紅並標「資料不足」，明文禁止沿用折價的 `score=1.0` 判綠（§3.3、§4.2）。
+- **流動性 no-signal 可實作性（F-1，iteration 2 MEDIUM → 已定案）**：原燈號規則要求偵測 `uniform(max===min)`，但現行 `LiquidityResolved` 無 counts 陣列、無 uniform 旗標，uniform 會塌縮為 `score=1.0` 與「真·最高百分位」二義，評分卡無從分辨。**定案**：於 `LiquidityResolved` 新增 `noSignal: boolean`（= `score===null || cityDistrictN<=1 || max===min`），於 `resolveLiquidity` 與 `resolveLiquidityByType.fromCounts` 等 counts 仍在 scope 處設定；燈號端只讀此旗標（§3.3、§4.2、§5、§8）。此為型別/引擎變更規格，實作期落實，本文件不改 `src/`。
+- **equityBasis vs 使用者輸入自備款（原 MEDIUM → 已定案）**：`equityBasis = 買價 − L0` 為唯一 single source（oracle 依此）；使用者輸入自備款/頭期款為呈現/對帳用、不進計算；不一致時顯示誠實提示但不覆寫 equityBasis（§2.1、§5、requirements §2）。
+- **流動性 score 連續值 vs 燈號三等分**：折價用連續百分位、燈號用三等分，兩者同源但離散化與 no-signal 語意各自正確（折價 fail-toward-no-penalty；燈號 no-signal 歸紅）（§3.3、§4.2）。**（review PASS）**
+
+---
+
+**END OF DESIGN**

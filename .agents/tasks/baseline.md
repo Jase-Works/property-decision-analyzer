@@ -1,24 +1,48 @@
-# Baseline Sanity Check
+# Baseline Sanity Check — end-wealth-redesign
 
-**Date:** 2026-01 (worktree prep)
-**Branch:** end-wealth-redesign
-**HEAD sha:** a900f8b755e4450a51d2b53019f444e37ffcf7fd
-**Base matches expected:** yes (a900f8b)
-**Working tree:** clean
+**Captured**: 2026-10-18 (environment-setup step, workflow wf_492e3da23df2cf98)
+**Repo**: /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer
+**Worktree**: .worktrees/end-wealth-redesign
+**Branch**: end-wealth-redesign
+**HEAD**: 4e9815d2bb94bca33b2b5439a6380bec8de92cb2
 
-## Baseline Results
+## Environment
+- `node_modules` present; no `npm install` needed (build/test/lint/e2e all ran clean against existing deps).
+- `.agents/tasks/` artifact dir present (ensured via `mkdir -p`).
 
-| Check | Command | Result |
-|-------|---------|--------|
-| Build | `npm run build` | PASS — 0 TS errors, vite build succeeded (2494 modules) |
-| Unit tests | `npm test` | PASS — 258 passed / 258 (9 test files) |
-| Lint | `npm run lint` | PASS (exit 0) — 15 warnings, 0 errors |
-| E2E | `npx playwright test` | PASS — 34 passed / 34 |
+## Git status at capture time (pre-existing, not created by this step)
+```
+On branch end-wealth-redesign
+Changes not staged for commit:
+	modified:   .agents/tasks/code-review.md
+	modified:   playwright-report/index.html
+Untracked files:
+	.agents/tasks/code-review.json
+	.agents/tasks/downpayment-mode-summary.md
+```
+Note: only artifact/report files are dirty; no application source changes present at baseline.
 
-## Notes
+## Baseline command results (strict regression reference)
 
-- All counts match the expected baseline (258 unit, 34 e2e, build 0 TS errors).
-- Lint produces 15 warnings (no-unused-vars x2, react/react-hooks warnings) but exits 0. These are the pre-existing lint baseline; treat as the warning floor for regression comparison.
-- Build emits a chunk-size warning (index js 777 kB) — informational only, not a failure.
-- node_modules present and functional (no reinstall needed).
-- No source files edited in this step.
+| Command | Expected | Actual | Status |
+|---------|----------|--------|--------|
+| `npm run build` (`tsc -b && vite build`) | 0 TS errors | 0 TS errors; built in 184ms; 2494 modules | ✅ PASS |
+| `npm test` (`vitest run`) | 278 passing | 11 files, **278 passed**, 0 failed | ✅ PASS |
+| `npm run lint` (`oxlint`) | clean | exit 0, warnings only (no errors) | ✅ PASS (warnings) |
+| `npx playwright test` | 36 passing (real chromium) | **36 passed** (15.8s) | ✅ PASS |
+
+### build detail
+- Warning only: chunk > 500 kB (`dist/assets/index-*.js` 781 kB). Non-blocking.
+
+### lint detail (warnings, exit 0 — no action required at baseline)
+- `PredictionChart.tsx:168` react(static-components)
+- `scripts/extract-streets.js:7`, `scripts/merge-and-analyze.js:5` no-unused-vars
+- `usePrediction.ts` set-state-in-effect / set-state-in-render / void-use-memo (159, 303, 305, 320, 323)
+- `App.tsx:144/334`, `PropertyForm.tsx:80/88`, `PredictionPanel.tsx:123`, `FinancialForm.tsx:138/140` effect/purity/deps warnings
+
+## Unexpected failures
+None. All four baseline commands matched expected counts.
+
+## Notes for design step
+- Baseline is fully green; any regression during the down-payment / loan-basis work should be measured against **278 unit + 36 e2e** exactly.
+- Existing related artifacts already in tasks_dir: `loan-basis-selfpay-*`, `down-payment-mode-summary.md`, `design.md`, `plan.md`, `verification.md` — relevant to the current request (預售屋頭期款 → 貸款母數 → 鑑價×成數 → 自備款).

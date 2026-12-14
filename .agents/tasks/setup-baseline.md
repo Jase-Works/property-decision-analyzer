@@ -1,47 +1,77 @@
-# Setup Baseline — transparency-connectivity
+# Setup — Test Baseline (sell-vs-keep redesign)
 
-Date: 2026 (local), captured during workflow setup step.
+**Date:** 2026 setup run
+**Worktree:** `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign`
+**Branch:** `end-wealth-redesign`
+**HEAD:** `57b4b424b28f4f63e185a45e968d145d517763f9` (57b4b42)
+**Toolchain:** Node v24.14.1, npm 11.11.0, Vitest 5.0.3, Vite 8.3.2, Playwright (chromium)
 
-## Worktree / Branch
+> Purpose: capture the REAL baseline at this HEAD so later gates can distinguish NEW regressions/warnings from pre-existing state. No implementation done in this step.
 
-- Worktree: `/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/transparency-connectivity`
-- Branch: `transparency-connectivity` (confirmed)
-- HEAD: `474d290` — "feat: FEAT-004 P4 per-line formula transparency (anti-drift) + connectivity-matrix UI"
-- 4 commits ahead of `main` (`main`/`market-liquidity-params` @ `ae166c9`).
-- Working tree note: `playwright-report/index.html` shows as modified (stale generated artifact from a prior e2e run; not application code).
+---
 
-Recent log:
-```
-474d290 FEAT-004 P4 per-line formula transparency (anti-drift) + connectivity-matrix UI
-f0c3884 FEAT-003 P3 annualized time-basis labels + required LEFT two-horizon note
-62f31b4 FEAT-002 split RIGHT-card mortgage into interest/principal reconcile to totalReturn
-b3fa888 FEAT-001 P1 macro→results connectivity with SSOT growth resolver
-ae166c9 docs: decision→implementation summary + final verification logs (market-liquidity)
-```
+## 1. Git state
 
-## npm install
+- `git status`: on branch `end-wealth-redesign`. Clean of source/test changes; only **pre-existing uncommitted doc edits** present (see §4).
+- `git rev-parse HEAD` → `57b4b424b28f4f63e185a45e968d145d517763f9`
+- `rev-parse --abbrev-ref HEAD` → `end-wealth-redesign`
 
-- Not required. `node_modules` present; `npm ls --depth=0` reported no missing/invalid deps. Skipped reinstall.
+## 2. Dependencies
 
-## Playwright install
+- `node_modules` present. `npm install` → **"up to date, audited 173 packages"**, 0 vulnerabilities. Not stale; no reinstall needed.
 
-- Ran `npx playwright install chromium` — exit 0.
-- Chromium present in cache: `~/Library/Caches/ms-playwright/chromium-1243` (+ headless shell).
+## 3. Baseline results at HEAD 57b4b42
 
-## Baseline results
+### Vitest — `npm test` (vitest run)
+- **Test Files: 11 passed (11)**
+- **Tests: 285 passed / 0 failed / 0 skipped — total 285** (exit 0)
+- Duration ~4.4s.
+- Note: brief estimated ~278; the real count at this HEAD is **285**. Use 285 as the regression baseline.
+- 11 `*.test.*` files under `src/`.
 
-| Check | Command | Result |
-|-------|---------|--------|
-| Build | `npm run build` (`tsc -b && vite build`) | PASS — built in ~183ms, 2491 modules. (Benign chunk-size >500kB warning only.) |
-| Unit tests | `npm test` (`vitest run`) | PASS — 4 files, **141 passed / 141** |
-| Lint | `npm run lint` (`oxlint`) | PASS (exit 0) — **15 warnings** (pre-existing: unused imports in scripts/, react-hooks/set-state-in-effect/exhaustive-deps in App.tsx, usePrediction.ts, PropertyForm.tsx, FinancialForm.tsx, PredictionChart.tsx, PredictionPanel.tsx) |
-| E2E | `npx playwright test` | PASS — **3 passed** (e2e/street-pricing.spec.ts), ~2.4s |
+### Build — `npm run build` (`tsc -b && vite build`)
+- **TypeScript errors: 0** (exit 0). Build succeeds.
+- Only non-error note: Vite chunk-size warning (`index-*.js` 781.65 kB > 500 kB). This is a **bundler advisory, not a TS error** — pre-existing, ignore for regression purposes.
 
-## Environment capability
+### Lint — `npm run lint` (oxlint)
+- **0 errors, 15 warnings** (exit 0). All pre-existing. Per-file baseline (any NEW warning in these files above these counts = introduced by later work):
 
-- Playwright browsers CAN run in this environment: all 3 chromium-based e2e tests executed and passed.
+  | File | Pre-existing warnings |
+  |------|-----------------------|
+  | `src/hooks/usePrediction.ts` | 5 |
+  | `src/App.tsx` | 2 |
+  | `src/components/forms/FinancialForm.tsx` | 2 |
+  | `src/components/forms/PropertyForm.tsx` | 2 |
+  | `src/components/prediction/PredictionChart.tsx` | 1 |
+  | `src/components/prediction/PredictionPanel.tsx` | 1 |
+  | `scripts/merge-and-analyze.js` | 1 |
+  | `scripts/extract-streets.js` | 1 |
+  | **Total** | **15** |
 
-## Notes for downstream steps
+  Warning kinds (for reference): `react(set-state-in-effect)`, `react(set-state-in-render)`, `react(void-use-memo)`, `react(static-components)`, `react(purity)`, `react-hooks(exhaustive-deps)`, `eslint(no-unused-vars)`.
 
-- No `playwright` npm script; use `npx playwright test` directly. `@playwright/test` ^1.63.0 is a devDependency.
-- Use `git -C "<worktree>"` for all git ops; do not create a new worktree/branch.
+### Playwright E2E — `npx playwright test` (real chromium, 5 workers)
+- **36 passed / 0 failed — total 36** (exit 0). Duration ~15.7s.
+- Spec files: `e2e/correctness.spec.ts`, `e2e/down-payment-mode.spec.ts`, `e2e/house-type-liquidity.spec.ts`, `e2e/loan-basis-selfpay.spec.ts`, `e2e/street-pricing.spec.ts`.
+
+## 4. Pre-existing / flaky notes (do NOT mistake for regressions later)
+
+- **Uncommitted working-tree edits at setup time** are docs/reports only — no source or test code touched:
+  - `.agents/tasks/baseline.md`, `code-review.md`, `design-review.json`, `design-review.md`, `design.md`
+  - `.kiro/specs/property-decision-analyzer/design.md`, `requirements.md`
+  - `playwright-report/index.html`
+  - Untracked: `.agents/tasks/code-review.json`, `downpayment-mode-summary.md`, `loan-contamination-investigation.md`, `sellhold-full-factors-spec-report.md`, `sellhold-full-factors-spec-summary.md`
+  - diffstat: 8 files, +890 / −1131 (all doc/report content).
+- **No flaky failures observed** — all three suites (Vitest, build, Playwright) passed cleanly on a single run with exit 0.
+- Vite chunk-size warning is a standing advisory, not a failure.
+
+## 5. Regression baseline summary (quick reference)
+
+| Gate | Baseline @ 57b4b42 |
+|------|--------------------|
+| Vitest | 285 pass / 0 fail / 285 total |
+| TS build | 0 errors |
+| Lint (oxlint) | 0 errors, 15 warnings (per-file table above) |
+| Playwright | 36 pass / 0 fail / 36 total |
+
+Any count worse than the above after later work = regression to investigate.

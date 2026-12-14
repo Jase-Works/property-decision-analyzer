@@ -1,78 +1,80 @@
-# Code Review — 貸款基準誠實化（Part A 鑑價比例）+ 自備款/購屋雜費（Part B）
+# 頭期款 (down-payment) third input mode — down-payment-first loan derivation
 
-Branch `end-wealth-redesign`, commit `147ae0c` on top of `4d67e9b`. Reviewed against the APPROVED design (`loan-basis-selfpay-design.md`) and plan (`loan-basis-selfpay-plan.md`), with the coder's `verification.md` and `loan-basis-selfpay-verify.log` as evidence. Review done by reading the diff + tests + evidence; I did not re-run the full suites (build + 258 unit + Playwright already logged green by the coder). One narrow spot-check (exports + testid presence) was run.
+The change adds a third `loanInputMode` (`'downPayment'`) so the user can express the mental model they stated verbatim: pick a cash down-payment, borrow the rest, and let the bank's ceiling cap the loan. It introduces one pure helper (`resolveDownPaymentLoan`), widens App/FinancialForm state and the mode selector to three ways, adds a conditional readout + over-max notice in the form, and emits one optional engine-sourced breakdown line (`financial.downPaymentCap`) rendered by ResultsPanel. The bank maximum is reused bit-for-bit from `resolveLoan(...).loanAmount` — no ceiling math is re-derived. The default `program` mode is untouched, so existing numbers are preserved to the cent.
 
-The change makes the loan basis honest (bank lends on `min(appraisal, price) × LTV`, not `price × LTV`) via a user-adjustable 鑑價比例 that defaults to 100% (exact no-op), and adds a display-only 自備款 = 頭期款 + 雜費 line. Both new breakdown lines are pushed only when the user deviates from defaults, so default state reproduces current numbers and DOM to the cent.
-
-**Watch for:** the Playwright pass-count line (claimed 34) is not explicitly captured in the verify log tail — only the `show-report` footer is logged (confirmed-minor; build + 258 unit/component are concretely logged green, the E2E spec file exists with 7 well-formed tests, and the correctness guarantees live in the engine/component layers which ARE fully logged). No other concerns.
+Watch for: nothing blocking. The one design-noted simplification (capped and sub-max loans both feed `resolvedLoan.blendedRate`) is honestly labeled in the notice and breakdown note, is conservative (never understates cost), and avoids a second rate authority — consistent with the §2 "don't re-derive ceiling/blend" constraint. **confirmed**
 
 **Verdict**: APPROVED
 
 ## High-level view
 
-Part A is implemented at the single source of truth (`resolveLoan`): an appraisal floor `loanBase = min(price × ratio/100, price)` is applied *before* LTV, and the general top-up in the blend path uses `loanBase` rather than `price`, so cap/blend/applicability-revert all operate on the floored base. Because the engine consumes `financial.loanAmount` unchanged, the floor automatically propagates to 頭期款 and to both SELL and HOLD end-wealth with zero arithmetic change in `calculateSellNow`/`calculateHoldAndRent` — the lowest-regression-risk path. Guards map NaN/undefined→100 (safe no-op) and ≤0→0 (borrow nothing, 頭期款 = price), deliberately asymmetric and both covered by explicit-value tests.
+The loan ceiling is genuinely reused, not duplicated. `resolveDownPaymentLoan` receives `bankMax` as a parameter and consumes `resolveLoan(...).loanAmount` directly; it contains no appraisal/LTV/cap/blend/revert logic of its own. Both the unit tests (T-DP2/T-DP3/T-DP7) and the form's live readout derive `bankMax` from a real `resolveLoan` call, so a faked ceiling could not pass — this satisfies the single-source-of-truth requirement end to end.
 
-Part B is display-only by deliberate, documented decision: fees are a sunk cost relative to the forward sell-vs-hold comparison. The code never reads `otherPurchaseCostsWan` into any end-wealth / recommendation / CAGR / break-even path; it only builds a `financial.selfPay` breakdown line. The component test asserts strict `toBe` equality of all six forward outputs across fees 0→50 — a genuine no-double-count / no-hidden-sunk-cost guarantee, not just a label.
+The engine math is unchanged. `resolveLoan` and every `calculate*`/`sellEndWealth`/`holdEndWealth`/`decideRecommendation` function is byte-identical to base. The only engine-side addition is a breakdown line pushed **only** when `downPaymentResolved?.capped === true`; in `program`/`manual` mode `downPaymentResolved` is `undefined`, so no line is pushed and the DOM/numbers are preserved. The resolved `loanAmount` flows through the existing `financialForEngine` path, so both SELL and HOLD end-wealth move with it and the end-wealth identity is intact.
 
-Both new lines are engine-sourced (formula numbers interpolated from engine locals via `f()`), gated on deviation from default (`appraisalBinding===true` / `otherCosts>0`), and rendered purely by ResultsPanel from the SELL card. Defaults keep the existing 242 unit + 27 E2E green with no test weakened, and both new testids are asserted ABSENT at default. Honest labels (L1 bank-takes-lower, L2 user-assumption, L3 sunk-cost) are verbatim and L1 renders only in program mode where the input exists (no inert control, no label pointing at a missing control).
+Edge behavior is fully guarded with no division anywhere, so no input produces NaN/Infinity. The `loanAmount = min(wantLoan, bankMax)` is correctly kept load-bearing (not simplified to `max`), guarding the `bankMax > price` case when an LTV override exceeds 100 — pinned by a dedicated test.
+
+Labels are honest: 個人信用 is explicitly not modeled, and every surface stating a bank max carries the "方案/成數/鑑價上限為估算基準，實際核貸另受個人信用等影響" caption. No fabricated credit model.
+
+Verification evidence is present and specific: RED→GREEN TDD per step, counts rose only (258→278 unit, 34→36 e2e), build 0 TS errors, lint held at the 15w/0e floor, Playwright green on real chromium, MCP mocked in unit/component tests.
 
 <details>
-<summary>Issues (1)</summary>
+<summary>Issues (0)</summary>
 
-1. **Playwright count not in log (non-blocking)** — the verify log tail shows the Playwright `show-report` footer but not an explicit "34 passed" line; the E2E spec and webServer config are present and correct, and the correctness-bearing engine/component layers are fully logged green. No action required to approve; a fuller log capture would be nice-to-have.
+No blocking or actionable findings.
 
 </details>
 
 <details>
 <summary>Details</summary>
 
-### Part A — appraisal floor in `resolveLoan` (single source of truth)
+### Ceiling reuse is real, not duplicated
 
-`src/utils/loanProgram.ts`: after `const price = Math.max(0, purchasePrice)`, the raw ratio is resolved with `rawRatio === undefined || !Number.isFinite(rawRatio) ? 100 : Math.min(100, Math.max(0, rawRatio))`, then `appraisalValue = price*ratio/100`, `loanBase = Math.min(appraisalValue, price)`, `appraisalBinding = ratio < 100 && appraisalValue < price`. `baseLoanable` changes from `(price*ltvPct)/100` to `(loanBase*ltvPct)/100` — floor before LTV, exactly as designed. The blend top-up line changes `(price*general.defaultLtvPct)/100 - cap` to use `loanBase`, keeping the floor consistent in the top-up segment. `initialInvestment = price - loanAmount` is untouched (confirmed at L159), so 頭期款 stays anchored to the contract price and rises as the loan falls.
+`resolveDownPaymentLoan(purchasePrice, downPaymentInput, bankMax)` takes the ceiling as a parameter and never calls `resolveLoan`. In `App.handleCalculate` the `bankMax` passed in is `resolvedLoan.loanAmount` — the *same* `resolvedLoan` object the function already computes unconditionally for the breakdown — so there is zero extra call and zero divergence risk. The form's live readout (`FinancialForm.tsx`) computes `resolveDownPaymentLoan(purchasePrice, downPaymentWan, resolved.loanAmount)` against its own live `resolveLoan`, keeping readout == analysis result.
 
-Behavioral confirmation that the floor genuinely lowers loan / raises 頭期款 / moves both paths and is a no-op at 100%: engine test T-A2 asserts `loanBase === price*0.8`, `loanAmount === loanBase*0.7`, `appraisalBinding === true`, and `initialInvestment` strictly greater than the ratio-100 case. T-A1 asserts strict `toBe` equality of loanAmount/initialInvestment/blendedRate between `{}` and `{appraisalRatioPct:100}` on both a plain fixture and a blend-triggering 新青安 1600 fixture — the to-the-cent no-op authority. Component T-A6 constructs the analysis the same way `App.handleCalculate` does (resolveLoan → `financial.loanAmount` + `scenario.resolvedLoan`) and asserts BOTH `sellEndWealth.endWealth` and `holdEndWealth.endWealth` (and both `totalReturn`s) move at ratio 80 with 頭期款 up — the two-path end-wealth movement is proven on the real engine path.
+The reuse is exercised, not just asserted structurally: T-DP2, T-DP3, and T-DP7 obtain `bankMax` from a live `resolveLoan(1321, '一般貸款', {ltvPct:70, appraisalRatioPct:100})` call (= 924.7) and feed it through the helper; T-DP7 drops the appraisal ratio to 80, confirms `bankMax` falls, and shows the same 頭期款 flips `capped` false→true with a higher `minDownPayment`. This covers the appraisalRatioPct / 額度上限 / blend / revert interaction because all of that is already inside `resolveLoan`'s output. **confirmed**
 
-Cap/blend/revert still respected: T-A3 (新青安 1600, ratio 90) verifies the cap binds on the floored `baseLoanable` and the general top-up is computed from `loanBase`, with an explicit `baseLoanable > 1000` sanity assert that the fixture truly hits the cap. T-A4 (selfUseOnly 新青安 + 商業用 profile + ratio 80) verifies `applicabilityReverted === true`, `appliedProgram === 一般貸款`, and the floor applied on the reverted 一般貸款 base.
+### No engine-math change — only a new path to loanAmount
 
-Guards (no NaN/Infinity, explicit value map): T-A5 covers NaN/undefined → strict-equal to `{}` with `appraisalRatioPct===100`/`appraisalBinding===false`; {-5, 0} → `loanAmount===0`, `initialInvestment===PURCHASE_PRICE` (strict), finite rate; `0.0001` → all finite, loan ≥ 0, 頭期款 ≤ price; `150` → clamp to 100 no-op. The asymmetry (NaN→100 vs negative→0) matches FR-A7 and is intentional.
+`git diff` on `calculator.ts` shows a single addition: a conditional `metaLines.push({ id: 'financial.downPaymentCap', ... })` guarded by `if (dp && dp.capped)`. No arithmetic function is touched. `loanProgram.ts` adds only the new helper; `resolveLoan` is unchanged. The resolved loan reaches the engine through the existing `financialForEngine` construction (`loanAmount: downPaymentResolved.loanAmount`), so SELL and HOLD both consume it and the end-wealth identity is preserved. T-DP8 (unit, via the shared `endWealthsFromLoan` helper) and T-DP8b (App-level, real render) both prove different down-payments produce different SELL **and** HOLD end-wealth. **confirmed**
 
-### Part B — self-pay line is display-only, no sunk-cost leakage
+### Default-mode to-the-cent preservation
 
-`src/utils/calculator.ts`: `appendEndWealthAndMetaLines` gains three explicit params `purchasePrice`, `initialInvestment`, `otherCosts`, passed from `calculateAnalysis` as `property.purchasePrice, sellNow.initialInvestment, financial.otherPurchaseCostsWan ?? 0`. The NIT-1 constraint (initialInvestment must be `sellNow.initialInvestment`, not `holdEW.initialInvestment`) is honored both in the call site and an inline comment. `selfPay = initialInvestment + otherCosts` is computed locally and pushed only when `otherCosts > 0`.
+T-DP1 asserts `resolveLoan(1321,'一般貸款',{ltvPct:70,appraisalRatioPct:100}).loanAmount` `toBe(924.7)` — a strict equality, present and green per evidence. The cap line is pushed only when `capped`, and `downPaymentResolved` is `undefined` outside downPayment mode, so the breakdown DOM is unchanged in program/manual mode (unit `capped=false → ABSENT` and `undefined → ABSENT`; e2e T-DP13 confirms the three new testids are absent in default mode). Unit counts rose 258→278 with no existing number altered, which is the observable signature of strict preservation. **confirmed**
 
-The decision soundness — no silent sunk cost, no double-count in the forward comparison — is proven by component T-B2: toggling fees 0→50 leaves `sellEndWealth.endWealth`, `holdEndWealth.endWealth`, both `totalReturn`s, both `annualizedReturn`s, `recommendation`, `breakEvenYears`, and `sellNow.initialInvestment` all strictly equal (`toBe`). Fees touch nothing but the display line. T-B1 asserts `selfPay.value === sellNow.initialInvestment + otherCosts` and the formula is `頭期款 … + 其他購屋雜費 … = …`; T-B3 asserts the note is the L3 sunk-cost label verbatim. The exclusion is both labeled and test-enforced.
+### Edge handling, load-bearing `min`, no NaN
 
-### Breakdown lines are engine-sourced and gated on deviation
+The helper clamps `price`/`max`/`dp` to finite ≥0 and `dp ≤ price`; `wantLoan = max(0, price−dp)`, `loanAmount = min(wantLoan, max)`, `minDownPayment = max(0, price−max)`. No division exists, so every output is finite for ≥price, ≤0, blank, and NaN inputs (T-DP4/T-DP5/T-DP6 assert `Number.isFinite` across all fields). T-DP5b pins the load-bearing `min`: `resolveDownPaymentLoan(1000, 0, 1200)` returns loan 1000 (not 1200), guarding the `bankMax > price` case from an LTV override >100. Mode-switch stale/NaN is covered by T-DP11, which cycles program→downPayment→manual→downPayment and asserts no readout/end-wealth contains NaN/Infinity. **confirmed**
 
-Both `financial.appraisalBasis` (push iff `appraisalBinding===true`) and `financial.selfPay` (push iff `otherCosts>0`) interpolate their formula numbers from engine locals via `f()`; the last formula number equals `f(line.value)`. Anti-drift test T-D1 runs with ratio 80 AND otherCosts 50 (so both lines exist), parses the last number of each formula, and asserts it matches `formatMoneyBreakdown(line.value)`. This extends the existing per-line anti-drift contract to the two new lines.
+### Notice states correct X and Y
 
-### No regression; defaults reproduce baseline to the cent
+The over-max notice and the `financial.downPaymentCap` line both state X = `bankMax` (銀行最多可貸) and Y = `minDownPayment` (頭期款至少需準備 = 買價 − X). The breakdown line's `value` is `minDownPayment` and its formula ends in `f(minDownPayment)`, satisfying the existing anti-drift contract (calculator test asserts `lastNumF004(formula) ≈ f1F004(value)` and `formula` contains `= ${formatMoneyBreakdown(396.3)}`). e2e T-DP12 confirms the notice shows both phrases and that raising the down-payment past the minimum removes the notice and shrinks the shown loan. **confirmed**
 
-Default push rule (lines absent unless the user deviates) keeps DOM row count stable. T-A7 asserts the existing oracle (`sellnow-total` `-0.9`, `hold-total` `266.4`) is unchanged AND `queryByTestId('line-appraisalBasis')` / `line-selfPay` are both `null` at default. E2E E-A1 asserts the same ABSENT contract with `toHaveCount(0)`. The coder reports (and the log confirms) 258 unit/component passed = 242 baseline + 16 new, with no baseline test modified — consistent with the single-push rule meaning no OLD-behavior test needed updating. T-A8 is a typed-liquidity × ratio-80 smoke test asserting both end-wealths finite and a recommendation produced, confirming the floor and typed-liquidity discount coexist without NaN/Infinity.
+### Honest labeling
 
-### UI wiring: no inert control, readout == analysis
+The notice sub-caption and the breakdown line note both state the ceiling is a 方案/成數/鑑價 estimation basis and that actual approval depends on 個人信用/收入/銀行政策. No credit-score model is introduced. Rate handling feeds `resolvedLoan.blendedRate` in both capped and sub-max cases; the design documents this as a conservative simplification (never understates cost) chosen to avoid a second rate authority, and the breakdown note discloses "利率採方案/加權利率（簡化）". **confirmed**
 
-`src/App.tsx` adds `appraisalRatioPct` state (default 100), folds it into `effectiveOverrides` used for BOTH `resolveLoan` and `scenarioWithParams.loanOverrides`, and adds it to the `useCallback` deps array (so recompute triggers on change). `FinancialForm` recomputes its readout with the same `{...loanOverrides, appraisalRatioPct}`, keeping readout == analysis. The 鑑價比例 input and the L1/L2 label block render only inside `loanInputMode === 'program'`, so manual mode shows no inert control and the L1 sentence ("可調整下方鑑價比例") never points at a missing input. E2E E-A5 confirms both input and note disappear in manual mode; E-A4 confirms L1 fragment + "使用者假設" visible in program mode. The onChange guards non-finite → 100. The 雜費 input is mode-independent (correct, since it is display-only and not loan-mode-specific) and flows through the existing `handleChange` → `financialForEngine` spread.
+### Scope hygiene
 
-### Constraints
+`git diff --name-only` shows no edits to governance, `.env`, secrets, or permissions files. Branch `end-wealth-redesign` has a single new local commit with no upstream tracking (nothing pushed or merged). No test assertion was removed and there is no `.only`/`.skip`; the `endWealthsFromLoan` helper used by T-DP8 is pre-existing (line 77, used by earlier tests). Evidence states lint held at the 15w/0e baseline floor with no new warnings in changed files. **confirmed**
 
-No edits to `.kiro/steering/governance/**`, `.env`, `.env.local`, or secrets (`git diff --name-only` grep = NONE TOUCHED). Nothing merged or pushed — `git branch --contains HEAD` shows only `end-wealth-redesign`. Uncommitted working-tree changes are task artifacts only (`design-review.json/md`, `playwright-report/index.html`), no source. MCP stays mocked in unit/component; E2E uses the App fallback market path with determinized `Math.random`, asserting relative movement / DOM contract rather than MCP-dependent absolutes — the honest and correct choice for this suite.
+### Verification evidence check
+
+Per instructions I did not re-run the suites; the evidence in `verification.md` is complete (per-step RED→GREEN, AC→test traceability, counts vs baseline, design-fidelity notes). I spot-read the four most load-bearing test files (loanProgram, calculator, App.downpayment, e2e spec) against the diff and the assertions match the claims — no articulable doubt remained that would warrant a narrow re-run. **confirmed**
 
 </details>
 
 <details>
-<summary>Files changed</summary>
+<summary>File map</summary>
 
-- `src/types/index.ts` — `LoanOverrides += appraisalRatioPct?`; `ResolvedLoan += 4 telemetry fields`; `FinancialData += otherPurchaseCostsWan?` (display-only doc).
-- `src/utils/loanProgram.ts` — appraisal floor before LTV; blend top-up uses `loanBase`; 4 telemetry fields returned; guards.
-- `src/utils/calculator.ts` — `appendEndWealthAndMetaLines` +3 params; push appraisalBasis (gated appraisalBinding) + selfPay (gated otherCosts>0), engine-sourced.
-- `src/App.tsx` — appraisalRatioPct state + effectiveOverrides + deps + props.
-- `src/components/forms/FinancialForm.tsx` — 鑑價比例 input + L1/L2 (program only); 雜費 input; readout uses merged overrides.
-- `src/components/results/ResultsPanel.tsx` — pure render of the two new lines from SELL card.
-- `src/utils/loanProgram.test.ts` — T-A1..T-A5 (engine).
-- `src/components/results/ResultsPanel.correctness.test.tsx` — T-A6..T-D1 (component).
-- `e2e/loan-basis-selfpay.spec.ts` — E-A1..E-B2 (DOM contract, real chromium).
+- `src/types/index.ts` — add `LoanInputMode` union + `DownPaymentResolved` interface; optional `ScenarioData.downPaymentResolved`.
+- `src/utils/loanProgram.ts` — new pure `resolveDownPaymentLoan`; `resolveLoan` unchanged.
+- `src/utils/calculator.ts` — one conditional `financial.downPaymentCap` breakdown line (iff capped); no arithmetic change.
+- `src/App.tsx` — `downPaymentWan` state, widened `loanInputMode`, 3-way `financialForEngine`, thread `downPaymentResolved`, dep + props.
+- `src/components/forms/FinancialForm.tsx` — 3rd selector, 頭期款 block (input/readout/notice), widened 鑑價 gate to program|downPayment, derived disabled 貸款金額/利率.
+- `src/components/results/ResultsPanel.tsx` — render `line-downPaymentCap` + include in meta-block guard.
+- Tests: `loanProgram.test.ts` (+8), `App.downpayment.test.tsx` (new), `FinancialForm.downpayment.test.tsx` (new), `calculator.test.ts` (+3), `ResultsPanel.correctness.test.tsx` (+2), `e2e/down-payment-mode.spec.ts` (new).
 
-Full diff: `git -C <worktree> diff HEAD~1`.
+Full diff: `git -C /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign diff a900f8b`
 
 </details>
