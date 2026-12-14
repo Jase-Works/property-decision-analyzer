@@ -1,0 +1,277 @@
+
+ RUN  v5.0.3 /Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign
+
+ ❯ src/utils/calculator.test.ts (92 tests | 19 failed) 35ms
+   ❯ END-WEALTH identity + reconciliation（design §1.1/§2） (8)
+     × SELL 恆等式：sellEndWealth.endWealth === initialInvestment + sellNow.totalReturn（6 dp） 2ms
+     × SELL endWealth ≈ 503.5（design §2，±1.5 萬 display-rounding 容差） 0ms
+     × SELL endWealth === netProceeds × (1+股市報酬率/100)^N（design §1.3，6 dp） 0ms
+     × SELL CAGR ≈ 9.4%（design §2，±0.2 容差） 0ms
+     × HOLD V1 恆等式：holdEndWealth.endWealth === initialInvestment + holdAndRent.totalReturn（6 dp） 0ms
+     × HOLD V1 endWealth ≈ 437.7（design §2，±1.5 萬 display-rounding 容差） 0ms
+     × HOLD V1 CAGR ≈ 6.4%（design §2，±0.2 容差） 0ms
+   ❯ D1 — V2 淨租金再投資（design §1.5/§1.6） (5)
+     × calculateHoldAndRent 回傳長度 N 的 yearlyNetRentalCF[] 1ms
+     × 退化一致性：stockReturnRate=0 → V2 === V1（design §1.6 #2，6 dp） 0ms
+     × V2 逐年複利：手造含負年現金流 → endWealth == propertyNetAtN + Σ CF_y×(1+r)^(N−y)（design §1.5） 0ms
+     × no-NaN：N=0 → cagr 為 sentinel(NaN)、endWealth 有限（SELL + HOLD） 1ms
+     × no-NaN：initialInvestment<=0（貸款≥購入價）→ cagr sentinel、endWealth 有限 1ms
+   ❯ RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） (7)
+     × NEUTRAL_BAND_WAN === 10（具名、single source of truth） 0ms
+     × 邊界掃描：diff 跨越 +10/−10 → hold/neutral/sell 正確切換 0ms
+     × 非有限 endWealth → neutral 0ms
+     × 無不公平翻轉掃描：房價年增率 {−2,0,1,2,3,5}% → 建議方向 == sign-of-diff（超出中性區間） 1ms
+     × design §2.3：−2% 房價 → 建議「賣」（SELL 期末財富 ≫ HOLD） 1ms
+     × design §2.4：+3% 房價 / +1% 租金 → 建議「持有」（HOLD 期末財富 ≫ SELL） 1ms
+     × calculateAnalysis 暴露 sellEndWealth / holdEndWealth 並以 decideRecommendation 決定建議 0ms
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 19 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > SELL 恆等式：sellEndWealth.endWealth === initialInvestment + sellNow.totalReturn（6 dp）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1442:16
+    1440|
+    1441|   it('SELL 恆等式：sellEndWealth.endWealth === initialInvestment + sellNow…
+    1442|     const ew = sellEndWealth(sellNow, design2Scenario.alternativeInves…
+       |                ^
+    1443|     expect(ew.endWealth).toBeCloseTo(initialInvestment + sellNow.total…
+    1444|     expect(ew.initialInvestment).toBe(initialInvestment)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > SELL endWealth ≈ 503.5（design §2，±1.5 萬 display-rounding 容差）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1448:16
+    1446|
+    1447|   it('SELL endWealth ≈ 503.5（design §2，±1.5 萬 display-rounding 容差）', (…
+    1448|     const ew = sellEndWealth(sellNow, design2Scenario.alternativeInves…
+       |                ^
+    1449|     // design §2 手算螢幕值 503.5；引擎全精度複算 ≈ 504.4（≤1 萬 display drift，§2.2）。
+    1450|     expect(ew.endWealth).toBeGreaterThan(503.5 - 1.5)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > SELL endWealth === netProceeds × (1+股市報酬率/100)^N（design §1.3，6 dp）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1455:16
+    1453|
+    1454|   it('SELL endWealth === netProceeds × (1+股市報酬率/100)^N（design §1.3，6 d…
+    1455|     const ew = sellEndWealth(sellNow, 5, 5)
+       |                ^
+    1456|     expect(ew.endWealth).toBeCloseTo(sellNow.netProceeds * Math.pow(1.…
+    1457|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > SELL CAGR ≈ 9.4%（design §2，±0.2 容差）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1460:16
+    1458|
+    1459|   it('SELL CAGR ≈ 9.4%（design §2，±0.2 容差）', () => {
+    1460|     const ew = sellEndWealth(sellNow, 5, 5)
+       |                ^
+    1461|     expect(ew.cagr).toBeGreaterThan(9.4 - 0.2)
+    1462|     expect(ew.cagr).toBeLessThan(9.4 + 0.2)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > HOLD V1 恆等式：holdEndWealth.endWealth === initialInvestment + holdAndRent.totalReturn（6 dp）
+TypeError: holdEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1466:16
+    1464|
+    1465|   it('HOLD V1 恆等式：holdEndWealth.endWealth === initialInvestment + hold…
+    1466|     const ew = holdEndWealth(holdAndRent, 'nominal', 5, 5)
+       |                ^
+    1467|     expect(ew.endWealth).toBeCloseTo(initialInvestment + holdAndRent.t…
+    1468|     expect(ew.initialInvestment).toBe(initialInvestment)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > HOLD V1 endWealth ≈ 437.7（design §2，±1.5 萬 display-rounding 容差）
+TypeError: holdEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1472:16
+    1470|
+    1471|   it('HOLD V1 endWealth ≈ 437.7（design §2，±1.5 萬 display-rounding 容差）'…
+    1472|     const ew = holdEndWealth(holdAndRent, 'nominal', 5, 5)
+       |                ^
+    1473|     expect(ew.endWealth).toBeGreaterThan(437.7 - 1.5)
+    1474|     expect(ew.endWealth).toBeLessThan(437.7 + 1.5)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > END-WEALTH identity + reconciliation（design §1.1/§2） > HOLD V1 CAGR ≈ 6.4%（design §2，±0.2 容差）
+TypeError: holdEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1478:16
+    1476|
+    1477|   it('HOLD V1 CAGR ≈ 6.4%（design §2，±0.2 容差）', () => {
+    1478|     const ew = holdEndWealth(holdAndRent, 'nominal', 5, 5)
+       |                ^
+    1479|     expect(ew.cagr).toBeGreaterThan(6.4 - 0.2)
+    1480|     expect(ew.cagr).toBeLessThan(6.4 + 0.2)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > D1 — V2 淨租金再投資（design §1.5/§1.6） > calculateHoldAndRent 回傳長度 N 的 yearlyNetRentalCF[]
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/utils/calculator.test.ts:1505:58
+    1503|
+    1504|   it('calculateHoldAndRent 回傳長度 N 的 yearlyNetRentalCF[]', () => {
+    1505|     expect(Array.isArray(holdAndRent.yearlyNetRentalCF)).toBe(true)
+       |                                                          ^
+    1506|     expect(holdAndRent.yearlyNetRentalCF).toHaveLength(5)
+    1507|     for (const cf of holdAndRent.yearlyNetRentalCF) {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > D1 — V2 淨租金再投資（design §1.5/§1.6） > 退化一致性：stockReturnRate=0 → V2 === V1（design §1.6 #2，6 dp）
+TypeError: holdEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1513:16
+    1511|
+    1512|   it('退化一致性：stockReturnRate=0 → V2 === V1（design §1.6 #2，6 dp）', () =>…
+    1513|     const v1 = holdEndWealth(holdAndRent, 'nominal', 0, 5)
+       |                ^
+    1514|     const v2 = holdEndWealth(holdAndRent, 'reinvest', 0, 5, holdAndRen…
+    1515|     expect(v2.endWealth).toBeCloseTo(v1.endWealth, 6)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > D1 — V2 淨租金再投資（design §1.5/§1.6） > V2 逐年複利：手造含負年現金流 → endWealth == propertyNetAtN + Σ CF_y×(1+r)^(N−y)（design §1.5）
+TypeError: holdEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1523:16
+    1521|     const r = 5
+    1522|     const N = 5
+    1523|     const ew = holdEndWealth(holdAndRent, 'reinvest', r, N, cf)
+       |                ^
+    1524|     const propertyNetAtN =
+    1525|       holdAndRent.futureSellingPrice -
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > D1 — V2 淨租金再投資（design §1.5/§1.6） > no-NaN：N=0 → cagr 為 sentinel(NaN)、endWealth 有限（SELL + HOLD）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1549:21
+    1547|       null,
+    1548|     )
+    1549|     const sellEW0 = sellEndWealth(sell0, 5, 0)
+       |                     ^
+    1550|     const holdEW0 = holdEndWealth(hold0, 'nominal', 5, 0)
+    1551|     expect(Number.isNaN(sellEW0.cagr)).toBe(true)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > D1 — V2 淨租金再投資（design §1.5/§1.6） > no-NaN：initialInvestment<=0（貸款≥購入價）→ cagr sentinel、endWealth 有限
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1561:20
+    1559|     const sell = calculateSellNow(design2Property, fin, design2Scenari…
+    1560|     const hold = calculateHoldAndRent(design2Property, fin, design2Sce…
+    1561|     const sellEW = sellEndWealth(sell, 5, 5)
+       |                    ^
+    1562|     const holdEW = holdEndWealth(hold, 'nominal', 5, 5)
+    1563|     expect(Number.isNaN(sellEW.cagr)).toBe(true)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > NEUTRAL_BAND_WAN === 10（具名、single source of truth）
+AssertionError: expected undefined to be 10 // Object.is equality
+
+- Expected:
+10
+
++ Received:
+undefined
+
+ ❯ src/utils/calculator.test.ts:1587:30
+    1585| describe('RECOMMENDATION — absolute threshold, no unfair flip（design §…
+    1586|   it('NEUTRAL_BAND_WAN === 10（具名、single source of truth）', () => {
+    1587|     expect(NEUTRAL_BAND_WAN).toBe(10)
+       |                              ^
+    1588|   })
+    1589|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[13/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > 邊界掃描：diff 跨越 +10/−10 → hold/neutral/sell 正確切換
+TypeError: decideRecommendation is not a function
+ ❯ src/utils/calculator.test.ts:1593:12
+    1591|     // sellEW 固定 500，holdEW = 500 + diff。
+    1592|     const sellEW = ew(500)
+    1593|     expect(decideRecommendation(ew(511), sellEW, NEUTRAL_BAND_WAN)).to…
+       |            ^
+    1594|     expect(decideRecommendation(ew(510), sellEW, NEUTRAL_BAND_WAN)).to…
+    1595|     expect(decideRecommendation(ew(490), sellEW, NEUTRAL_BAND_WAN)).to…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[14/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > 非有限 endWealth → neutral
+TypeError: decideRecommendation is not a function
+ ❯ src/utils/calculator.test.ts:1601:12
+    1599|
+    1600|   it('非有限 endWealth → neutral', () => {
+    1601|     expect(decideRecommendation(ew(NaN), ew(500), NEUTRAL_BAND_WAN)).t…
+       |            ^
+    1602|     expect(decideRecommendation(ew(500), ew(Infinity), NEUTRAL_BAND_WA…
+    1603|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[15/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > 無不公平翻轉掃描：房價年增率 {−2,0,1,2,3,5}% → 建議方向 == sign-of-diff（超出中性區間）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1610:22
+    1608|       const sell = calculateSellNow(design2Property, design2Financial,…
+    1609|       const hold = calculateHoldAndRent(design2Property, design2Financ…
+    1610|       const sellEW = sellEndWealth(sell, scen.alternativeInvestmentRet…
+       |                      ^
+    1611|       const holdEW = holdEndWealth(hold, 'nominal', scen.alternativeIn…
+    1612|       const diff = holdEW.endWealth - sellEW.endWealth
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[16/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > design §2.3：−2% 房價 → 建議「賣」（SELL 期末財富 ≫ HOLD）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1623:20
+    1621|     const sell = calculateSellNow(design2Property, design2Financial, d…
+    1622|     const hold = calculateHoldAndRent(design2Property, design2Financia…
+    1623|     const sellEW = sellEndWealth(sell, 5, 5)
+       |                    ^
+    1624|     const holdEW = holdEndWealth(hold, 'nominal', 5, 5)
+    1625|     expect(decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)).toB…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[17/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > design §2.4：+3% 房價 / +1% 租金 → 建議「持有」（HOLD 期末財富 ≫ SELL）
+TypeError: sellEndWealth is not a function
+ ❯ src/utils/calculator.test.ts:1632:20
+    1630|     const sell = calculateSellNow(design2Property, design2Financial, s…
+    1631|     const hold = calculateHoldAndRent(design2Property, design2Financia…
+    1632|     const sellEW = sellEndWealth(sell, 5, 5)
+       |                    ^
+    1633|     const holdEW = holdEndWealth(hold, 'nominal', 5, 5)
+    1634|     expect(decideRecommendation(sellEW, holdEW, NEUTRAL_BAND_WAN)).toB…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[18/19]⎯
+
+ FAIL  src/utils/calculator.test.ts > RECOMMENDATION — absolute threshold, no unfair flip（design §1.7/§4.4） > calculateAnalysis 暴露 sellEndWealth / holdEndWealth 並以 decideRecommendation 決定建議
+ReferenceError: calculateAnalysis is not defined
+ ❯ src/utils/calculator.test.ts:1638:20
+    1636|
+    1637|   it('calculateAnalysis 暴露 sellEndWealth / holdEndWealth 並以 decideReco…
+    1638|     const result = calculateAnalysis(design2Property, design2Financial…
+       |                    ^
+    1639|     expect(result.sellEndWealth).toBeDefined()
+    1640|     expect(result.holdEndWealth).toBeDefined()
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[19/19]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  19 failed | 73 passed (92)
+   Start at  19:20:58
+   Duration  157ms (transform 41%, tests 36%, import 22%, worker 2%)
+

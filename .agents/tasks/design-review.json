@@ -1,0 +1,14 @@
+{
+  "verdict": "APPROVED",
+  "findings": [
+    {
+      "id": "NIT-1",
+      "severity": "NIT",
+      "location": "design.md §4.1 房地合一稅率備註 (NIT-2)",
+      "problem": "The worked-example note pins KEEP headline 1329.4 via an illustrative 15% capital-gains rate while also asserting the headline is engine full-precision; the real engine at 15 holding-years uses the 10% (>10yr) bracket (calculator.ts:96), which yields propertyNetAtN 1135.3 -> KEEP 1366.8 -> diff +472.0, not 1098.0/1329.4/+434.6. The two statements are self-contradictory and could mislead an implementer into pinning KEEP===1329.4 as an engine assertion.",
+      "whyNit": "The SELL/KEEP/diff full-example numbers are doc-only illustrations (the only binding oracle in src/ is remaining 699.054 at calculator.test.ts:137-138); the note already instructs using the engine's actual bracket; no locked decision, reconciliation guard, or contamination fix depends on the 15% value. One-line wording fix.",
+      "fix": "Rewrite the clause to state the SELL/KEEP/diff are illustrative (15% teaching rate) and NOT engine-headline assertions; implementation/tests must use engine getCapitalGainsTaxRate(15)=10% full precision (KEEP ~1366.8 in this scenario); the only binding amortization oracle is 699.054; do not pin 1329.4 as an engine oracle."
+    }
+  ],
+  "reviewDoc": "/Users/jaselin/Desktop/AI Agent/Kiro/property-decision-analyzer/.worktrees/end-wealth-redesign/.agents/tasks/design-review.md"
+}

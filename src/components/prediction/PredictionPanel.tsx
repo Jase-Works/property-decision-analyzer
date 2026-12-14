@@ -9,8 +9,9 @@ import { PredictionChart } from './PredictionChart';
 import { MacroAssumptionsEditor } from './MacroAssumptionsEditor';
 import { PredictionDisclaimer } from './PredictionDisclaimer';
 import { usePrediction } from '../../hooks/usePrediction';
+import type { GrowthContext } from '../../hooks/usePrediction';
 import type { MarketData, ScenarioData } from '../../types';
-import type { PredictionHorizon } from '../../types/prediction';
+import type { MacroAssumptions, PredictionHorizon } from '../../types/prediction';
 
 interface PredictionPanelProps {
   city: string;
@@ -23,6 +24,20 @@ interface PredictionPanelProps {
   scenarioData?: ScenarioData;
   /** 使用者輸入的預期月租金（元） */
   expectedMonthlyRent?: number;
+  /**
+   * 成長率情境（SSOT；design §2 wiring A）。由 App 解析後下傳，使圖表與卡片
+   * 用同一組規則：manual → override 一致；macro → 跑 what-if 模型。
+   */
+  growthContext?: GrowthContext;
+  /**
+   * 受控的總體經濟假設（design addendum §4 / B4）。由 App 擁有（App.macroAssumptions），
+   * 同一份亦餵進 calculateAnalysis（macro 模式驅動卡片 headline）。CPI/薪資/人口
+   * slider 透過 onMacroAssumptionsChange 寫回 App，修好「移動 slider 卻不影響卡片」的
+   * 無聲斷線 bug。
+   */
+  macroAssumptions?: MacroAssumptions;
+  /** 受控 setter（design addendum §4）：slider 變動 → 寫回 App.setMacroAssumptions。 */
+  onMacroAssumptionsChange?: (macro: MacroAssumptions) => void;
 }
 
 export function PredictionPanel({
@@ -33,6 +48,9 @@ export function PredictionPanel({
   propertyArea,
   scenarioData,
   expectedMonthlyRent,
+  growthContext,
+  macroAssumptions,
+  onMacroAssumptionsChange,
 }: PredictionPanelProps) {
   // 從市場資料取得房價
   const currentPricePerPing = marketData?.averagePrice || 0;
@@ -75,6 +93,9 @@ export function PredictionPanel({
     currentMonthlyRent,
     propertyArea: propertyArea || 30, // 預設 30 坪
     scenarioData,
+    growthContext,
+    macroAssumptions,
+    onMacroAssumptionsChange,
   });
 
   // 展開狀態
@@ -369,6 +390,7 @@ export function PredictionPanel({
                     onAssumptionChange={updateAssumptions}
                     onScenarioChange={setScenario}
                     onReset={resetAssumptions}
+                    growthMode={growthContext?.mode}
                   />
                 </div>
               )}

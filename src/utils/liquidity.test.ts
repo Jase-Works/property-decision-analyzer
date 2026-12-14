@@ -8,7 +8,7 @@
  * 所有數值斷言比對 full-precision 值搭配容差（±1e-4 或 ±0.01），不比對四捨五入字串。
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import marketDataCache from '../data/market-data-cache.json'
 import {
   LIQUIDITY_DISCOUNT,
@@ -17,6 +17,8 @@ import {
   computeLiquidityScore,
   discountPctFromScore,
   resolveLiquidity,
+  resolveLiquidityByType,
+  LIQUIDITY_BY_TYPE_FALLBACK_LABEL,
   ciWidthMultiplier,
   resolveExpectedSellingPrice,
 } from './liquidity'
@@ -297,5 +299,212 @@ describe('resolveExpectedSellingPrice — precedence（§5.1）', () => {
   it('使用者輸入 <=0 視為未輸入 → 回退 MCP', () => {
     const r = resolveExpectedSellingPrice(0, marketData, property)
     expect(r.source).toBe('mcp')
+  })
+})
+
+// ===========================================
+// FEAT-002：resolveLiquidityByType（型別化流動性，design §4.3 / AC-006.6）
+// fetcher 以注入方式提供（避免真實 MCP；折價算術不變）
+// ===========================================
+describe('resolveLiquidityByType — 型別化件數 + 誠實回退（design §4.3）', () => {
+  const settings: LiquiditySettings = { enabled: true, maxDiscountPct: 5 }
+
+  it('型別化成功（≥2 區）→ 以該 main_use 件數算百分位，countsBasis=byType、無回退標示', async () => {
+    const byType = { 大安區: 10, 內湖區: 50, 信義區: 90 } // 大安區最低 → score 0 → 最大折價
+    const fetchByType = vi.fn().mockResolvedValue(byType)
+    const fetchCityWide = vi.fn().mockResolvedValue({ 大安區: 999, 內湖區: 999 })
+
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '辦公用', fetchByType, fetchCityWide,
+    )
+    expect(fetchByType).toHaveBeenCalledWith('cfg', '台北市', 114, '辦公用')
+    expect(fetchCityWide).not.toHaveBeenCalled() // 型別化成功 → 不回退
+    expect(r.countsBasis).toBe('byType')
+    expect(r.basisLabel).toBeUndefined()
+    // 算術與 computeLiquidityScore/discountPctFromScore 一致（大安區 score=0 → 折價=max 5%）
+    const expectedScore = computeLiquidityScore(10, [10, 50, 90])
+    expect(r.score).toBe(expectedScore)
+    expect(r.discountPct).toBeCloseTo(5, 10)
+    expect(r.transactionCount).toBe(10)
+    expect(r.applied).toBe(true)
+  })
+
+  it('型別化不可得（null）→ 回退不分類型件數 + 誠實標示（AC-006.6）', async () => {
+    const cityWide = { 大安區: 2191, 內湖區: 2387, 信義區: 1500 }
+    const fetchByType = vi.fn().mockResolvedValue(null)
+    const fetchCityWide = vi.fn().mockResolvedValue(cityWide)
+
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '商業用', fetchByType, fetchCityWide,
+    )
+    expect(fetchCityWide).toHaveBeenCalledWith('cfg', '台北市', 114)
+    expect(r.countsBasis).toBe('cityWide')
+    expect(r.basisLabel).toBe(LIQUIDITY_BY_TYPE_FALLBACK_LABEL)
+    const expectedScore = computeLiquidityScore(2191, [2191, 2387, 1500])
+    expect(r.score).toBe(expectedScore)
+  })
+
+  it('兩者皆不可得 → score null、折價 0%、applied false（整合前行為）', async () => {
+    const fetchByType = vi.fn().mockResolvedValue(null)
+    const fetchCityWide = vi.fn().mockResolvedValue(null)
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '工業用', fetchByType, fetchCityWide,
+    )
+    expect(r.score).toBeNull()
+    expect(r.discountPct).toBe(0)
+    expect(r.discountFactor).toBe(1)
+    expect(r.applied).toBe(false)
+  })
+
+  it('fetcher 丟錯 → graceful 無信號（不丟錯、不 block）', async () => {
+    const fetchByType = vi.fn().mockRejectedValue(new Error('boom'))
+    const fetchCityWide = vi.fn().mockResolvedValue(null)
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '辦公用', fetchByType, fetchCityWide,
+    )
+    expect(r.score).toBeNull()
+    expect(r.applied).toBe(false)
+  })
+
+  it('選定區不在型別化 map → selectedCount null → score null（不猜測）', async () => {
+    const byType = { 內湖區: 50, 信義區: 90 } // 不含大安區
+    const fetchByType = vi.fn().mockResolvedValue(byType)
+    const fetchCityWide = vi.fn()
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '辦公用', fetchByType, fetchCityWide,
+    )
+    expect(r.countsBasis).toBe('byType')
+    expect(r.score).toBeNull()
+    expect(r.discountPct).toBe(0)
+  })
+
+  // CONCERN-1 characterization（guard）：不同 main_use 回傳不同 per-district 件數時，
+  // resolveLiquidityByType 必然算出「不同」的 score/discountPct。這條 pins App 連線
+  // （useMarketData.resolveTypedLiquidity → App effectiveLiquidity）所依賴的行為：
+  // 房屋類型真的驅動型別化流動性。resolveLiquidityByType 已實作，故此為 characterization，
+  // 非 RED（見 plan 步驟 1）。
+  it('CONCERN-1：同一選定區，不同 main_use → 不同件數 → 不同 score/discountPct（連動保證）', async () => {
+    const selected = '信義區'
+    // 住家用：信義區在同城為「最高件數」→ score 1 → 折價 0%。
+    const residentialCounts = { 大同區: 100, 中正區: 300, [selected]: 900 }
+    // 商業用：信義區在同城為「最低件數」→ score 0 → 折價 = maxDiscountPct。
+    const commercialCounts = { 大同區: 500, 中正區: 700, [selected]: 100 }
+
+    const fetchByType = vi.fn(
+      async (_c: string, _city: string, _y: number, mainUse: string) =>
+        mainUse === '住家用' ? residentialCounts : commercialCounts,
+    )
+    const fetchCityWide = vi.fn()
+
+    const residential = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', selected, 114, '住家用', fetchByType, fetchCityWide,
+    )
+    const commercial = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', selected, 114, '商業用', fetchByType, fetchCityWide,
+    )
+
+    // 兩者皆走型別化路徑（無回退）。
+    expect(residential.countsBasis).toBe('byType')
+    expect(commercial.countsBasis).toBe('byType')
+    // 件數不同 → 百分位不同 → 折價嚴格不同（這就是「房屋類型連動流動性」的核心保證）。
+    expect(residential.score).not.toBe(commercial.score)
+    expect(residential.discountPct).not.toBeCloseTo(commercial.discountPct, 6)
+    // 具體方向：住家用 score 1 → 0% 折價；商業用 score 0 → max 折價。
+    expect(residential.discountPct).toBeCloseTo(0, 10)
+    expect(commercial.discountPct).toBeCloseTo(settings.maxDiscountPct, 10)
+    // 皆為有限數值，無 NaN/Infinity。
+    expect(Number.isFinite(residential.discountFactor)).toBe(true)
+    expect(Number.isFinite(commercial.discountFactor)).toBe(true)
+  })
+})
+
+// ===========================================
+// FEAT-002 — LiquidityResolved.noSignal 旗標（決策 #4 / design-review F-1）
+// ===========================================
+//
+// noSignal = score===null || cityDistrictN<=1 || uniform(max===min over counts)。
+// 燈號端據此歸紅「資料不足」；折價端不受影響（uniform→score 1.0→折價 0%，fail-toward-no-penalty）。
+// 設定點必須在 counts-in-scope 之處：resolveLiquidity（主回傳 + city-miss）與
+// resolveLiquidityByType.fromCounts / noSignal() 基底。
+
+describe('resolveLiquidity — noSignal 旗標（決策 #4 / F-1）', () => {
+  const settings: LiquiditySettings = { enabled: true, maxDiscountPct: 5 }
+
+  it('正常多區非 uniform（台北市 大同區）→ noSignal false', () => {
+    const r = resolveLiquidity(settings, '台北市', '大同區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.noSignal).toBe(false)
+  })
+
+  it('城市不在快取（score=null）→ noSignal true', () => {
+    const r = resolveLiquidity(settings, '不存在市', '某區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.noSignal).toBe(true)
+  })
+
+  it('區不在快取（score=null）→ noSignal true', () => {
+    const r = resolveLiquidity(settings, '台北市', '不存在區', marketDataCache as never, CACHE_TRANSACTION_YEAR)
+    expect(r.noSignal).toBe(true)
+  })
+
+  it('單一區城市（cityDistrictN<=1）→ noSignal true（即使 score=1.0、折價 0）', () => {
+    const singletonCache = {
+      transactionYear: 114,
+      cities: { 測試市: { districts: { 測試區: { transactionCount: 500 } } } },
+    }
+    const r = resolveLiquidity(settings, '測試市', '測試區', singletonCache as never, 114)
+    expect(r.score).toBe(1.0)
+    expect(r.discountPct).toBe(0)
+    expect(r.cityDistrictN).toBe(1)
+    expect(r.noSignal).toBe(true)
+  })
+
+  it('uniform counts [7,7,7]（max===min）→ noSignal true、discountPct 0、score 1.0', () => {
+    const uniformCache = {
+      transactionYear: 114,
+      cities: {
+        均勻市: {
+          districts: { 甲區: { transactionCount: 7 }, 乙區: { transactionCount: 7 }, 丙區: { transactionCount: 7 } },
+        },
+      },
+    }
+    const r = resolveLiquidity(settings, '均勻市', '甲區', uniformCache as never, 114)
+    expect(r.score).toBe(1.0)
+    expect(r.discountPct).toBe(0)
+    expect(r.noSignal).toBe(true) // 關鍵：uniform 即使 score=1.0 仍 noSignal（燈號必紅）
+  })
+})
+
+describe('resolveLiquidityByType — noSignal（fromCounts / noSignal 基底；F-1）', () => {
+  const settings: LiquiditySettings = { enabled: true, maxDiscountPct: 5 }
+
+  it('兩者皆不可得（基底 noSignal()）→ noSignal true', async () => {
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '工業用',
+      vi.fn().mockResolvedValue(null),
+      vi.fn().mockResolvedValue(null),
+    )
+    expect(r.score).toBeNull()
+    expect(r.noSignal).toBe(true)
+  })
+
+  it('型別化非 uniform counts → noSignal false', async () => {
+    const fetchByType = vi.fn().mockResolvedValue({ 大安區: 2000, 內湖區: 800, 中正區: 1200 })
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '商業用',
+      fetchByType,
+      vi.fn(),
+    )
+    expect(r.noSignal).toBe(false)
+  })
+
+  it('型別化 uniform counts（[9,9]）→ noSignal true、discountPct 0', async () => {
+    const fetchByType = vi.fn().mockResolvedValue({ 大安區: 9, 內湖區: 9 })
+    const r = await resolveLiquidityByType(
+      settings, 'cfg', '台北市', '大安區', 114, '商業用',
+      fetchByType,
+      vi.fn(),
+    )
+    expect(r.score).toBe(1.0)
+    expect(r.discountPct).toBe(0)
+    expect(r.noSignal).toBe(true)
   })
 })

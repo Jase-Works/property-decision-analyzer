@@ -16,6 +16,7 @@ import {
   generatePrediction,
   getLatestEconomicData,
   calculateConfidenceInterval,
+  resolveGrowthRates,
   BASELINE_SCENARIO,
 } from './predictor'
 import {
@@ -58,6 +59,50 @@ describe('predictor 模型 oracle（不得無聲變動）', () => {
         7.01,
       ),
     ).toBe(4.56)
+  })
+})
+
+// ===========================================
+// FEAT-001 P1 — resolveGrowthRates（SSOT 成長率解析器；design §1.2 / §7 Oracle A）
+// ===========================================
+//
+// resolveGrowthRates 是「卡片」與「圖表」共用的唯一成長率決策點：
+//   - manual 模式：逐字沿用使用者手調的 price/rent（source 'manual'），
+//     與總體假設無關 → 無聲基準漂移保護（§1.4）。
+//   - macro 模式：由手調 what-if 模型（predictPriceGrowthRate /
+//     predictRentGrowthRate，不設 override）推得（source 'macro'）。
+//
+// baseline macro（cpi 2.0 / salary 2.5 / pop −0.3）：
+//   price = 2.5 + 0.8·2.0 + 1.2·2.5 + 0.3·(−0.3) = 7.01
+//   rent  = 1.5 + 0.6·2.0 + 0.8·2.5 + 0.2·7.01    = 6.102
+
+describe('resolveGrowthRates — P1', () => {
+  const baseline: MacroAssumptions = {
+    cpiGrowthRate: 2.0,
+    salaryGrowthRate: 2.5,
+    populationGrowthRate: -0.3,
+  }
+
+  it('manual 模式：逐字沿用手調 price/rent，source=manual', () => {
+    const manual = { priceGrowthRate: 2, rentGrowthRate: 1 }
+    const r = resolveGrowthRates('manual', manual, baseline)
+    expect(r.priceGrowthRate).toBe(2)
+    expect(r.rentGrowthRate).toBe(1)
+    expect(r.source).toBe('manual')
+  })
+
+  it('macro 模式（baseline）：price≈7.01、rent≈6.102、source=macro', () => {
+    const r = resolveGrowthRates('macro', { priceGrowthRate: 2, rentGrowthRate: 1 }, baseline)
+    expect(r.priceGrowthRate).toBeCloseTo(7.01, 2)
+    expect(r.rentGrowthRate).toBeCloseTo(6.102, 2)
+    expect(r.source).toBe('macro')
+  })
+
+  it('macro 輸出與 manual 參數無關（換不同 manual 值結果不變）', () => {
+    const a = resolveGrowthRates('macro', { priceGrowthRate: 2, rentGrowthRate: 1 }, baseline)
+    const b = resolveGrowthRates('macro', { priceGrowthRate: 99, rentGrowthRate: -5 }, baseline)
+    expect(b.priceGrowthRate).toBeCloseTo(a.priceGrowthRate, 10)
+    expect(b.rentGrowthRate).toBeCloseTo(a.rentGrowthRate, 10)
   })
 })
 

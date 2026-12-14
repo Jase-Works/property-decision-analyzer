@@ -6,12 +6,21 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { PropertyData } from '../../types';
+import type { PropertyData, HouseUseType } from '../../types';
 import { TAIWAN_CITIES, getDistrictsByCity } from '../../data/taiwan-cities';
+import { HOUSE_USE_TYPES, HOUSE_TYPE_PROFILES } from '../../utils/houseType';
 
 interface PropertyFormProps {
   data: PropertyData;
   onChange: (data: PropertyData) => void;
+  /**
+   * 房屋使用類型（D3；對應 FUNRAISE main_use）。
+   * CONCERN-1：此選擇真正驅動「型別化流動性折價」——以該 main_use 的全城各區成交件數排名，
+   * 連動至預估售價 / 期末財富（經流動性折價）與貸款方案適用性。型別化件數不足或 MCP 不可得時，
+   * 誠實回退為「不分類型件數估算」（readout 會標示），不會虛構精確數字。
+   */
+  houseType: HouseUseType;
+  onHouseTypeChange: (t: HouseUseType) => void;
 }
 
 /**
@@ -57,7 +66,7 @@ function parseAddressLocation(address: string): {
   return { city, district };
 }
 
-export function PropertyForm({ data, onChange }: PropertyFormProps) {
+export function PropertyForm({ data, onChange, houseType, onHouseTypeChange }: PropertyFormProps) {
   const [addressInput, setAddressInput] = useState('');
   const [addressParsed, setAddressParsed] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -244,6 +253,40 @@ export function PropertyForm({ data, onChange }: PropertyFormProps) {
             onChange={(e) => handleChange('purchaseDate', e.target.value)}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
           />
+        </div>
+
+        {/* 房屋使用類型（D3；main_use）。CONCERN-1：連動型別化流動性折價 → 預估售價/期末財富，
+            與貸款方案適用性；型別化件數不足時誠實回退不分類型估算（流動性 readout 會標示）。 */}
+        <div className="md:col-span-2">
+          <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="house-use-type">
+            房屋使用類型
+          </label>
+          <select
+            id="house-use-type"
+            data-testid="house-type-select"
+            value={houseType}
+            onChange={(e) => onHouseTypeChange(e.target.value as HouseUseType)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          >
+            {HOUSE_USE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+                {HOUSE_TYPE_PROFILES[t].isBeta ? '（beta）' : ''}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-gray-500 mt-1" data-testid="house-type-definition">
+            {HOUSE_TYPE_PROFILES[houseType].definition}
+          </p>
+          <p className="text-xs text-gray-400 mt-0.5" data-testid="house-type-sublabel">
+            此類型連動「型別化流動性折價」（依該類型全城各區成交件數排名），影響預估售價／期末財富與貸款方案適用性；
+            型別化件數不足時誠實回退為不分類型件數估算（流動性區塊會標示）。
+          </p>
+          {HOUSE_TYPE_PROFILES[houseType].isBeta && (
+            <p className="text-xs text-amber-600 mt-0.5" data-testid="house-type-beta">
+              ⚠️ beta：此類型實價登錄資料較少，流動性/價格估算僅供參考
+            </p>
+          )}
         </div>
       </div>
 

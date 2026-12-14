@@ -173,6 +173,50 @@ export function predictRentGrowthRate(
   );
 }
 
+// ===========================================
+// 成長率解析器（SSOT；design §1.2）
+// ===========================================
+
+/**
+ * resolveGrowthRates 的輸出：卡片與圖表共用的「實際採用成長率」。
+ * source 標示來源，讓 UI 誠實呈現 manual（使用者手調）vs macro（情境假設模型）。
+ */
+export interface ResolvedGrowth {
+  /** 實際採用的房價年增率（%/年），卡片與圖表共用 */
+  priceGrowthRate: number;
+  /** 實際採用的租金年增率（%/年），卡片與圖表共用 */
+  rentGrowthRate: number;
+  /** 來源：'manual'（使用者手調）或 'macro'（情境假設 what-if 模型推得） */
+  source: 'manual' | 'macro';
+}
+
+/**
+ * 決定全 app 實際採用的成長率的「唯一地點」（single source of truth）。
+ *
+ * design §1.2 / §1.3 的明確 precedence（非永遠開啟的隱性預設）：
+ *   - mode==='manual'：逐字沿用使用者手調 price/rent（source 'manual'），
+ *     與總體假設無關 → 預設 manual 時完全重現既有基準（§1.4 無聲漂移保護）。
+ *   - mode==='macro' ：由手調 what-if 模型推得（predictPriceGrowthRate /
+ *     predictRentGrowthRate，不設任何 override），移動 CPI/薪資/人口 slider
+ *     即可改變卡片 headline（source 'macro'）。
+ *
+ * ⚠️ 誠實標示（§1.5）：macro 來源是「情境假設 / what-if」而非「預測 / 迴歸」；
+ * 係數為手調常數，未改動；此函數不硬編任何新成長數字，一律經由既有模型。
+ */
+export function resolveGrowthRates(
+  mode: 'macro' | 'manual',
+  manual: { priceGrowthRate: number; rentGrowthRate: number },
+  macro: MacroAssumptions
+): ResolvedGrowth {
+  if (mode === 'manual') {
+    return { ...manual, source: 'manual' };
+  }
+  // macro 模式：由手調 what-if 模型推得（不設 override，讓係數真正運算）
+  const priceGrowthRate = predictPriceGrowthRate(macro);
+  const rentGrowthRate = predictRentGrowthRate(macro, priceGrowthRate);
+  return { priceGrowthRate, rentGrowthRate, source: 'macro' };
+}
+
 /**
  * 計算示意性區間（illustrative band）
  *

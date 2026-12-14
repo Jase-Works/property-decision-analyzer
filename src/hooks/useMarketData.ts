@@ -4,8 +4,16 @@
  */
 
 import { useState, useCallback } from 'react';
-import type { MarketData, PropertyData } from '../types';
+import type {
+  MarketData,
+  PropertyData,
+  LiquiditySettings,
+  LiquidityResolved,
+  HouseUseType,
+} from '../types';
 import marketDataCache from '../data/market-data-cache.json';
+import { resolveLiquidityByType } from '../utils/liquidity';
+import { fetchDistrictCountsByType, fetchDistrictCounts } from '../utils/mcpClient';
 
 interface UseMarketDataReturn {
   marketData: MarketData | null;
@@ -14,6 +22,27 @@ interface UseMarketDataReturn {
   fetchData: (property: PropertyData, mcpConfigId: string, address?: string) => Promise<void>;
   setManualData: (data: MarketData) => void;
   clearData: () => void;
+  /**
+   * 型別化流動性解析結果（CONCERN-1；design §4.3）。null = 尚未解析 / 無城市或區。
+   * App 以 `typedLiquidity ?? resolveLiquidity(...靜態快取...)` 的 precedence 使用：
+   * 型別化可用時由選定 main_use 的 per-district 件數驅動折價，否則回退靜態快取
+   * （fail toward 整合前行為；liquidity-OFF baseline 不受影響）。
+   */
+  typedLiquidity: LiquidityResolved | null;
+  /** 型別化解析進行中（供 UI 顯示 loading；永不 block）。 */
+  liquidityLoading: boolean;
+  /**
+   * 以選定房屋類型解析型別化流動性（async、graceful、never throws）。
+   * city/district 任一空 → 清為 null（無信號）。
+   */
+  resolveTypedLiquidity: (
+    settings: LiquiditySettings,
+    city: string,
+    district: string,
+    rocYear: number,
+    mainUse: HouseUseType,
+    configId: string,
+  ) => Promise<void>;
 }
 
 interface StreetData {
@@ -187,6 +216,52 @@ export function useMarketData(): UseMarketDataReturn {
   const [marketData, setMarketData] = useState<MarketData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // CONCERN-1：型別化流動性 state（design §4.3；D-A/D-B）。
+  const [typedLiquidity, setTypedLiquidity] = useState<LiquidityResolved | null>(null);
+  const [liquidityLoading, setLiquidityLoading] = useState(false);
+
+  /**
+   * 解析型別化流動性（CONCERN-1）。委派已單元測試過的 resolveLiquidityByType，
+   * 注入 mcpClient 的 fetchDistrictCountsByType（型別化）與 fetchDistrictCounts（回退）。
+   * resolver 本身 graceful（never throws）；此處再以 try/finally 確保 loading 一定清除、
+   * 且任何例外都收斂為「無信號」而不丟錯、不 block UI。
+   */
+  const resolveTypedLiquidity = useCallback(
+    async (
+      settings: LiquiditySettings,
+      city: string,
+      district: string,
+      rocYear: number,
+      mainUse: HouseUseType,
+      configId: string,
+    ) => {
+      // city/district 任一空 → 無信號（清為 null，App 會回退靜態快取 memo）。
+      if (!city || !district) {
+        setTypedLiquidity(null);
+        return;
+      }
+      setLiquidityLoading(true);
+      try {
+        const resolved = await resolveLiquidityByType(
+          settings,
+          configId,
+          city,
+          district,
+          rocYear,
+          mainUse,
+          fetchDistrictCountsByType,
+          fetchDistrictCounts,
+        );
+        setTypedLiquidity(resolved);
+      } catch {
+        // 防禦：resolver 已 graceful，但仍確保 async 例外不外洩 → 無信號。
+        setTypedLiquidity(null);
+      } finally {
+        setLiquidityLoading(false);
+      }
+    },
+    [],
+  );
 
   const fetchData = useCallback(async (property: PropertyData, _mcpConfigId: string, address?: string) => {
     // 驗證輸入
@@ -254,5 +329,8 @@ export function useMarketData(): UseMarketDataReturn {
     fetchData,
     setManualData,
     clearData,
+    typedLiquidity,
+    liquidityLoading,
+    resolveTypedLiquidity,
   };
 }
